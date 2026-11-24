@@ -206,6 +206,11 @@ struct ast_node {
   ast_node *outside;
 };
 
+struct expected_token {
+  lex::type type;
+  std::span<std::string> values;
+};
+
 bool str_in(std::span<const std::string> sv, std::string s) {
   for (int i = 0; i < sv.size(); i++) {
     if (sv[i] == s)
@@ -216,37 +221,31 @@ bool str_in(std::span<const std::string> sv, std::string s) {
 }
 
 std::expected<void, error>
-validate_token(std::vector<lex::token> &source_tokens, int start, int end,
-               std::span<const lex::type> valid_types,
-               std::span<const std::string> valid_values) {
+validate_token_template(std::vector<lex::token> &source_tokens, int start,
+                        int end, std::span<const expected_token> valid_tokens) {
   if (start >= end) {
     return std::unexpected(
         error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
   }
 
-  bool ok = false;
-  for (const lex::type o : valid_types) {
-    if (source_tokens[start].type == o) {
-      ok = true;
-    }
-  }
+  for (int i = 0; i < valid_tokens.size(); i++) {
+    if (valid_tokens[i].type == source_tokens[start].type) {
+      if (valid_tokens[i].values.size() == 0)
+        return {};
 
-  bool ok2 = false;
-  if (valid_values.size() == 0)
-    ok2 = true;
-  else
-    for (const std::string o : valid_values) {
-      if (source_tokens[start].value == o) {
-        ok2 = true;
+      for (int j = 0; j < valid_tokens[i].values.size(); j++) {
+        if (valid_tokens[i].values[j] == source_tokens[start].value) {
+          return {};
+        }
       }
     }
-
-  if (!(ok && ok2)) {
-    return std::unexpected(
-        error{error_code::UNEXPECTED_TOKEN, source_tokens[start].line});
   }
 
-  return {};
+  if (valid_tokens.size() == 0)
+    return {};
+
+  return std::unexpected(
+      error{error_code::UNEXPECTED_TOKEN, source_tokens[start].line});
 }
 
 std::expected<void, error> fill_types(std::span<const std::string> end_here,
@@ -517,6 +516,11 @@ analyze_struct(std::vector<lex::token> &source_tokens, int &start, int end,
     if (!token_is_valid)
       return std::unexpected(token_is_valid.error());
 
+    auto token_is_valid = validate_token(std::array<expected_token, 1>{
+        {lex::type::TEXT, std::array<std::string, 2>{"i", "f"}}});
+    if (!token_is_valid)
+      return std::unexpected(token_is_valid.error());
+
     type = source_tokens[start].value;
 
     temp.members.emplace_back(name, type);
@@ -529,6 +533,10 @@ analyze_struct(std::vector<lex::token> &source_tokens, int &start, int end,
 
 std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
                                    int &start, int end, int &new_end) {
+  auto validate_token = [&](std::span<const expected_token> valid_tokens) {
+    return validate_token_template(source_tokens, start, end, valid_tokens);
+  };
+
   info result;
   if (source_tokens[start].type == lex::type::NEWLINE) {
     start++; // we know newline can't be eof
@@ -537,11 +545,11 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
   // TODO: implement function filling out an ast definition, placing index
   // right after it, and moving new_end to the end of the block
 
-  auto token_is_valid = validate_token(
-      source_tokens, start, end, std::array<lex::type, 1>{lex::type::TEXT},
-      std::array<std::string, 0>{});
+  auto token_is_valid =
+      validate_token(std::array<expected_token, 1>{{lex::type::TEXT, {}}});
   if (!token_is_valid)
     return std::unexpected(token_is_valid.error());
+
   if (source_tokens[start] ==
       lex::token{lex::type::TEXT, "fn"}) { // if its a function def token
     auto analysis_result = analyze_fn(source_tokens, start, end, new_end);
