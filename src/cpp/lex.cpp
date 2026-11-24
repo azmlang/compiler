@@ -59,6 +59,7 @@ std::string token_to_string(const token &t) {
 
 void print_tokens(const std::vector<token> &vt) {
   for (int i = 0; i < vt.size(); i++) {
+    std::cout << "Index: " << i << '\n';
     std::cout << token_to_string(vt[i]) << '\n';
     if (i < (vt.size() - 1)) {
       std::cout << '\n';
@@ -98,7 +99,9 @@ std::expected<void, error> lex(std::vector<token> &source_tokens,
       if (i == 0)
         return {};
 
-      source_tokens.emplace_back(type::NEWLINE, "", line_number);
+      if (source_tokens.size() > 0 &&
+          source_tokens[source_tokens.size() - 1].type != type::NEWLINE)
+        source_tokens.emplace_back(type::NEWLINE, "", line_number);
       return {};
     }
 
@@ -179,7 +182,8 @@ std::expected<void, error> lex(std::vector<token> &source_tokens,
 
   if (current_init)
     source_tokens.emplace_back(current);
-  if (line.length() != 0)
+  if (line.length() != 0 && source_tokens.size() > 0 &&
+      source_tokens[source_tokens.size() - 1].type != type::NEWLINE)
     source_tokens.emplace_back(type::NEWLINE, "", line_number);
   return {};
 }

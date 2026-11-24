@@ -1,0 +1,12 @@
+# very simple standard library
+
+const pi = 3.14
+const euler = 2.72
+
+fn abs (x: f/i) -> result: f/i {
+  result = x
+  
+  if result < 0 {
+    result = -result
+  }
+}

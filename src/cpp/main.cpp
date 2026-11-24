@@ -2,8 +2,10 @@
 #include <iostream>
 #include <string>
 #include <vector>
+
 import compiler.lex;
 import compiler.ast;
+import compiler.gen;
 
 int main(int argc, char **argv) {
   if (argc < 1) {
@@ -36,9 +38,8 @@ int main(int argc, char **argv) {
   while (source_tokens[source_tokens.size() - 1].type == lex::type::NEWLINE)
     source_tokens.pop_back(); // getting rid of last newlines
 
-  // to test lex: lex::print_tokens(source_tokens);
+  // to test lex:
   lex::print_tokens(source_tokens);
-  return 0;
 
   ast::ast_node *root = new ast::ast_node{};
   int start = 0;
@@ -50,12 +51,22 @@ int main(int argc, char **argv) {
 
   if (!ast_result) {
     switch (ast_result.error().code) {
-      // TODO: handle AST errors
-    default:
-      std::cerr << "Unknown error\n";
-      return EXIT_FAILURE;
+    case ast::error_code::UNEXPECTED_TOKEN:
+      std::cerr << "Unexpected token on line " << ast_result.error().line
+                << '\n';
+      break;
+
+    case ast::error_code::UNEXPECTED_EOF:
+      std::cerr << "Unexpected ending on line " << ast_result.error().line
+                << '\n';
     }
+
+    return EXIT_FAILURE;
   }
+
+  ast::print_ast(root, "");
+
+  auto e = gen::evaluate();
 
   return EXIT_SUCCESS;
 }
