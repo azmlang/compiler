@@ -1,4 +1,5 @@
 module;
+#include "macros.hpp"
 #include <array>
 #include <expected>
 #include <span>
@@ -8,6 +9,11 @@ module;
 
 export module compiler.ast;
 import compiler.lex;
+
+#define DEFINE_VALIDATE_TOKEN                                                  \
+  auto validate_token = [&](std::span<const expected_token> valid_tokens) {    \
+    return validate_token_template(source_tokens, start, end, valid_tokens);   \
+  };
 
 export namespace ast {
 enum class error_code { UNEXPECTED_TOKEN, UNEXPECTED_EOF };
@@ -208,7 +214,7 @@ struct ast_node {
 
 struct expected_token {
   lex::type type;
-  std::span<std::string> values;
+  std::span<const std::string> values;
 };
 
 bool str_in(std::span<const std::string> sv, std::string s) {
@@ -252,27 +258,18 @@ std::expected<void, error> fill_types(std::span<const std::string> end_here,
                                       std::vector<std::string> &types,
                                       std::vector<lex::token> &source_tokens,
                                       int &start, int end) {
+  DEFINE_VALIDATE_TOKEN
 
   while (!str_in(
       end_here,
       source_tokens[start].value)) { // , for fill params, } for result value
     start++;
-    auto token_is_valid = validate_token( // e.g. gi
-        source_tokens, start, end, std::array<lex::type, 1>{lex::type::TEXT},
-        std::array<std::string, 0>{});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
 
+    CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT, {}})));
     types.push_back(source_tokens[start].value);
 
     start++;
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::SYMBOL},
-                                    std::array<std::string, 0>{});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(ARRAY(expected_token, {lex::type::SYMBOL, {}})));
   }
 
   return {};
@@ -318,45 +315,33 @@ std::expected<void, error> fill_params(const std::string &end_here,
 std::expected<function_definition, error>
 analyze_fn(std::vector<lex::token> &source_tokens, int &start, int end,
            int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+
   function_definition temp;
 
   start++;
-  auto token_is_valid = validate_token(
-      source_tokens, start, end, std::array<lex::type, 1>{lex::type::TEXT},
-      std::array<std::string, 0>{});
-  if (!token_is_valid) {
-    return std::unexpected(token_is_valid.error());
-  }
+  CHECK(validate_token(std::to_array<expected_token>({{lex::type::TEXT, {}}})));
 
   temp.name = source_tokens[start].value;
 
   start++;
-  token_is_valid = validate_token(
-      source_tokens, start, end, std::array<lex::type, 1>{lex::type::SYMBOL},
-      std::array<std::string, 6>{"!", "!!", "(", "[", "->", "{"});
-  if (!token_is_valid) {
-    return std::unexpected(token_is_valid.error());
-  }
+  CHECK(validate_token(std::to_array<expected_token>(
+      {{lex::type::SYMBOL,
+        std::to_array<std::string>({"!", "!!", "(", "[", "->", "{"})}})));
 
   if (source_tokens[start].value == "!") {
     temp.optimization = opt_level::WINDOWED_STOKE;
     start++;
-    token_is_valid = validate_token(
-        source_tokens, start, end, std::array<lex::type, 1>{lex::type::SYMBOL},
-        std::array<std::string, 4>{"(", "[", "->", "{"});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::SYMBOL,
+          std::to_array<std::string>({"(", "[", "->", "{"})}})));
 
   } else if (source_tokens[start].value == "!!") {
     temp.optimization = opt_level::FULL_STOKE;
     start++;
-    token_is_valid = validate_token(
-        source_tokens, start, end, std::array<lex::type, 1>{lex::type::SYMBOL},
-        std::array<std::string, 4>{"(", "[", "->", "{"});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::SYMBOL,
+          std::to_array<std::string>({"(", "[", "->", "{"})}})));
   } else {
     temp.optimization = opt_level::NONE;
   }
@@ -373,12 +358,8 @@ analyze_fn(std::vector<lex::token> &source_tokens, int &start, int end,
       return std::unexpected(params_are_valid.error());
     }
 
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::SYMBOL},
-                                    std::array<std::string, 3>{"[", "->", "{"});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::SYMBOL, std::to_array<std::string>({"[", "->", "{"})}})));
 
     // now start should be right after the ending parenthesis, either on
     // bracket or arrow or curly brace
@@ -390,33 +371,20 @@ analyze_fn(std::vector<lex::token> &source_tokens, int &start, int end,
     if (!params_are_valid) {
       return std::unexpected(params_are_valid.error());
     }
-
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::SYMBOL},
-                                    std::array<std::string, 2>{"->", "{"});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::SYMBOL, std::to_array<std::string>({"->", "{"})}})));
   }
 
   if (source_tokens[start].value == "->") {
     start++;
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::TEXT},
-                                    std::array<std::string, 0>{});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(
+        validate_token(std::to_array<expected_token>({{lex::type::TEXT, {}}})));
 
     temp.result.name = source_tokens[start].value;
 
     start++;
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::SYMBOL},
-                                    std::array<std::string, 1>{":"});
-    if (!token_is_valid) {
-      return std::unexpected(token_is_valid.error());
-    }
+    CHECK(validate_token(
+        ARRAY(expected_token, {lex::type::SYMBOL, ARRAY(std::string, ":")})));
 
     auto types_are_valid =
         fill_types(std::array<std::string, 1>{"{"}, temp.result.types,
@@ -459,39 +427,28 @@ analyze_fn(std::vector<lex::token> &source_tokens, int &start, int end,
 std::expected<struct_definition, error>
 analyze_struct(std::vector<lex::token> &source_tokens, int &start, int end,
                int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+
   struct_definition temp;
 
   start++;
-  auto token_is_valid = validate_token(
-      source_tokens, start, end, std::array<lex::type, 1>{lex::type::TEXT},
-      std::array<std::string, 0>{});
-  if (!token_is_valid)
-    return std::unexpected(token_is_valid.error());
+
+  CHECK(validate_token(std::array<expected_token, 1>{{lex::type::TEXT, {}}}));
 
   temp.name = source_tokens[start].value;
 
   start++;
-  token_is_valid = validate_token(source_tokens, start, end,
-                                  std::array<lex::type, 1>{lex::type::SYMBOL},
-                                  std::array<std::string, 1>{"{"});
-  if (!token_is_valid)
-    return std::unexpected(token_is_valid.error());
+  CHECK(validate_token(std::array<expected_token, 1>{
+      {lex::type::SYMBOL, std::array<std::string, 1>{"{"}}}));
 
   while (true) {
     start++;
-    token_is_valid = validate_token(
-        source_tokens, start, end, std::array<lex::type, 1>{lex::type::NEWLINE},
-        std::array<std::string, 0>{});
-    if (!token_is_valid)
-      return std::unexpected(token_is_valid.error());
+    CHECK(validate_token(
+        std::array<expected_token, 1>{{lex::type::NEWLINE, {}}}));
 
     start++;
-    token_is_valid = validate_token(
-        source_tokens, start, end,
-        std::array<lex::type, 2>{lex::type::TEXT, lex::type::SYMBOL},
-        std::array<std::string, 0>{});
-    if (!token_is_valid)
-      return std::unexpected(token_is_valid.error());
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::TEXT, {}}, {lex::type::SYMBOL, {}}})));
 
     if (source_tokens[start] == lex::token{lex::type::SYMBOL, "}"}) {
       break;
@@ -503,23 +460,12 @@ analyze_struct(std::vector<lex::token> &source_tokens, int &start, int end,
     name = source_tokens[start].value;
 
     start++;
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::SYMBOL},
-                                    std::array<std::string, 1>{":"});
-    if (!token_is_valid)
-      return std::unexpected(token_is_valid.error());
+    CHECK(validate_token(std::array<expected_token, 1>{
+        {lex::type::SYMBOL, std::array<std::string, 1>{":"}}}));
 
     start++;
-    token_is_valid = validate_token(source_tokens, start, end,
-                                    std::array<lex::type, 1>{lex::type::TEXT},
-                                    std::array<std::string, 2>{"i", "f"});
-    if (!token_is_valid)
-      return std::unexpected(token_is_valid.error());
-
-    auto token_is_valid = validate_token(std::array<expected_token, 1>{
-        {lex::type::TEXT, std::array<std::string, 2>{"i", "f"}}});
-    if (!token_is_valid)
-      return std::unexpected(token_is_valid.error());
+    CHECK(validate_token(std::to_array<expected_token>(
+        {{lex::type::TEXT, std::to_array<std::string>({"i", "f"})}})));
 
     type = source_tokens[start].value;
 
@@ -533,9 +479,7 @@ analyze_struct(std::vector<lex::token> &source_tokens, int &start, int end,
 
 std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
                                    int &start, int end, int &new_end) {
-  auto validate_token = [&](std::span<const expected_token> valid_tokens) {
-    return validate_token_template(source_tokens, start, end, valid_tokens);
-  };
+  DEFINE_VALIDATE_TOKEN
 
   info result;
   if (source_tokens[start].type == lex::type::NEWLINE) {
@@ -545,28 +489,14 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
   // TODO: implement function filling out an ast definition, placing index
   // right after it, and moving new_end to the end of the block
 
-  auto token_is_valid =
-      validate_token(std::array<expected_token, 1>{{lex::type::TEXT, {}}});
-  if (!token_is_valid)
-    return std::unexpected(token_is_valid.error());
+  CHECK(validate_token(std::array<expected_token, 1>{{lex::type::TEXT, {}}}));
 
   if (source_tokens[start] ==
       lex::token{lex::type::TEXT, "fn"}) { // if its a function def token
-    auto analysis_result = analyze_fn(source_tokens, start, end, new_end);
-    if (!analysis_result) {
-      return std::unexpected(analysis_result.error());
-    }
-
-    result = *analysis_result;
+    result = TRY(analyze_fn(source_tokens, start, end, new_end));
   } else if (source_tokens[start] == lex::token{lex::type::TEXT, "struct"}) {
-    auto analysis_result = analyze_struct(source_tokens, start, end, new_end);
-    if (!analysis_result) {
-      return std::unexpected(analysis_result.error());
-    }
-
-    result = *analysis_result;
+    result = TRY(analyze_struct(source_tokens, start, end, new_end));
   }
-
   return result;
 }
 
@@ -579,24 +509,15 @@ std::expected<void, error> generate_ast(ast_node *root,
   }
 
   int inside_end;
-  auto analyze_result = analyze(source_tokens, start, end, inside_end);
-  if (!analyze_result) {
-    return std::unexpected(analyze_result.error());
-  }
+  root->info = TRY(analyze(source_tokens, start, end, inside_end));
 
-  root->info = *analyze_result;
   // now start will become the start for the inside
+
   root->inside = new ast_node{};
-  auto result = generate_ast(root->inside, source_tokens, start, inside_end);
-  if (!result) {
-    return std::unexpected(result.error());
-  }
+  CHECK(generate_ast(root->inside, source_tokens, start, inside_end));
 
   root->outside = new ast_node{};
-  result = generate_ast(root->outside, source_tokens, inside_end + 1, end);
-  if (!result) {
-    return std::unexpected(result.error());
-  }
+  CHECK(generate_ast(root->outside, source_tokens, inside_end + 1, end));
 
   return {};
 }
