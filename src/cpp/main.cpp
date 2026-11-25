@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
 
   // to test lex:
   lex::print_tokens(source_tokens);
+  std::cout << '\n';
 
   ast::ast_node *root = new ast::ast_node{};
   int start = 0;
@@ -65,8 +66,18 @@ int main(int argc, char **argv) {
   }
 
   ast::print_ast(root, "");
-
-  auto e = gen::evaluate();
+  // std::cout << '\n';
+  //
+  // std::vector<std::string> assembly;
+  // auto evaluation_result = gen::evaluate(root, assembly);
+  //
+  // if (!evaluation_result) {
+  //   std::cerr << evaluation_result.error() << '\n';
+  //   return EXIT_FAILURE;
+  // }
+  //
+  // for (int i = 0; i < assembly.size(); i++)
+  //   std::cout << assembly[i] << '\n';
 
   return EXIT_SUCCESS;
 }

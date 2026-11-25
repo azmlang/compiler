@@ -4,12 +4,15 @@ ns math {
   const pi = 3.14
   const euler = 2.72
 
-  fn abs (x: f/i) -> result: f/i {
-    result = x
-    
-#    if result < 0 {
-#      result = -result
-#    }
+  fn circle_area (r: f/i) -> result: f/i {
+    if: r <= 0 {
+      result = 0
+      return
+    }
+
+    result = r
+    result *= r
+    result *= pi
   }
 }
 
@@ -39,15 +42,17 @@ fn main {
   x :: eax = 5
   y :: ebx
 
-  x = basic_test_two.add_secret_number
-  # since there are no arguments, you don't need () to call a function
+  x ~ basic_test_two.add_secret_number
 
-  x = -x
-  y = math.abs(x)
+  y ~ math.circle_area(x)
+  y += 56 * 3 - (188 / 9)
 
   y *= math.pi
   y *= math.euler
 
   z :: ecx = vehicles.vehicles_list.boat
-  y *= vehicles.get_id (z)
+  z ~ vehicles.get_id(z)
+
+  x ~> 5 * x - 5 / 2
+  y <~ 5 * x + 1 / 3
 }

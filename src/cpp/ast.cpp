@@ -2,9 +2,12 @@ module;
 #include "macros.hpp"
 #include <array>
 #include <expected>
+#include <functional>
 #include <iostream>
 #include <span>
+#include <stack>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -136,8 +139,18 @@ struct sub {};
 struct mul {};
 struct div {};
 struct mod {};
+
 struct and_op {};
 struct or_op {};
+
+struct gt {};
+struct lt {};
+struct eq {};
+struct ne {};
+struct ge {};
+struct le {};
+
+struct dot {};
 
 struct interpret {}; // ^ symbol (UNARY OPERATOR)
 struct negative {};  // also unary
@@ -154,7 +167,8 @@ struct variable { // functions that don't have any params also go here
 };
 
 struct function_call {
-  std::string name;
+  std::vector<std::string> name; // for namespaces
+  std::string result;
   std::vector<std::string> paren_params;
   std::vector<std::string> brack_params;
 };
@@ -166,6 +180,7 @@ struct namespace_definition {
 struct inline_assembly {
   std::vector<lex::token> code;
 };
+struct return_keyword {};
 
 struct struct_init { // inside doesn't go to anything, only outside
   std::string name;
@@ -250,6 +265,13 @@ struct enum_definition {
 
 struct none {};
 
+struct mem_extract {
+  std::string thing;
+};
+struct mem_inject {
+  std::string thing;
+};
+
 using info = std::variant<
     layered_access, function_access, namespace_definition, function_definition,
     struct_definition, union_definition, none, requires_definition,
@@ -259,7 +281,8 @@ using info = std::variant<
     if_definition, while_definition, handler, const_definition, add, sub, mul,
     div, mod, and_op, or_op, interpret, negative, positive, not_op,
     literal_value, variable, function_call, inline_assembly, struct_init,
-    access, drop, drop_all, to_cast, as_cast, enum_definition>;
+    access, drop, drop_all, to_cast, as_cast, enum_definition, gt, lt, eq, ne,
+    ge, le, dot, mem_extract, mem_inject, return_keyword>;
 
 struct ast_node {
   info info;
@@ -285,8 +308,8 @@ std::expected<void, error>
 validate_token_template(std::vector<lex::token> &source_tokens, int start,
                         int end, std::span<const expected_token> valid_tokens) {
   if (start >= end) {
-    return std::unexpected(
-        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+    int line = source_tokens.empty() ? 1 : source_tokens.back().line;
+    return std::unexpected(error{error_code::UNEXPECTED_EOF, line});
   }
 
   for (int i = 0; i < valid_tokens.size(); i++) {
@@ -315,9 +338,7 @@ std::expected<void, error> fill_types(std::span<const std::string> end_here,
                                       int &start, int end) {
   DEFINE_VALIDATE_TOKEN
 
-  while (!str_in(
-      end_here,
-      source_tokens[start].value)) { // , for fill params, } for result value
+  while (start < end && !str_in(end_here, source_tokens[start].value)) {
     start++;
 
     CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT, {}})));
@@ -327,6 +348,10 @@ std::expected<void, error> fill_types(std::span<const std::string> end_here,
     CHECK(validate_token(ARRAY(expected_token, {lex::type::SYMBOL, {}})));
   }
 
+  if (start >= end)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+
   return {};
 }
 
@@ -335,7 +360,12 @@ std::expected<void, error> fill_params(const std::string &end_here,
                                        std::vector<lex::token> &source_tokens,
                                        int &start, int end) {
   // start at beginning parenthesis
-  while (source_tokens[start].value != end_here) {
+  if (start + 1 < end && source_tokens[start + 1].value == end_here) {
+    start += 2;
+    return {};
+  }
+
+  while (start < end && source_tokens[start].value != end_here) {
     start++;
     param temp;
     if (source_tokens[start].type == lex::type::TEXT) {
@@ -348,8 +378,9 @@ std::expected<void, error> fill_params(const std::string &end_here,
     start++;
 
     if (source_tokens[start] == lex::token{lex::type::SYMBOL, ":"}) {
-      auto types_are_valid = fill_types(std::array<std::string, 2>{",", ")"},
-                                        temp.types, source_tokens, start, end);
+      auto types_are_valid =
+          fill_types(std::array<std::string, 2>{",", end_here}, temp.types,
+                     source_tokens, start, end);
       if (!types_are_valid)
         return std::unexpected(types_are_valid.error());
     } else {
@@ -360,6 +391,10 @@ std::expected<void, error> fill_params(const std::string &end_here,
     params.push_back(temp);
     // now start should be on the comma or the parenthesis
   }
+
+  if (start >= end)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
 
   start++;
 
@@ -710,6 +745,81 @@ analyze_add_assign(std::vector<lex::token> &source_tokens, int &start, int end,
   return temp;
 }
 
+std::expected<sub_assign, error>
+analyze_sub_assign(std::vector<lex::token> &source_tokens, int &start, int end,
+                   int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+
+  sub_assign temp;
+
+  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT})));
+
+  temp.name = source_tokens[start].value;
+
+  start++;
+  CHECK_SYMBOL("-=");
+
+  start++; // start should stay here now
+
+  for (new_end = start; new_end < end; new_end++) {
+    if (source_tokens[new_end].type == lex::type::NEWLINE) {
+      break;
+    }
+  }
+
+  return temp;
+}
+
+std::expected<div_assign, error>
+analyze_div_assign(std::vector<lex::token> &source_tokens, int &start, int end,
+                   int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+
+  div_assign temp;
+
+  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT})));
+
+  temp.name = source_tokens[start].value;
+
+  start++;
+  CHECK_SYMBOL("/=");
+
+  start++; // start should stay here now
+
+  for (new_end = start; new_end < end; new_end++) {
+    if (source_tokens[new_end].type == lex::type::NEWLINE) {
+      break;
+    }
+  }
+
+  return temp;
+}
+
+std::expected<mod_assign, error>
+analyze_mod_assign(std::vector<lex::token> &source_tokens, int &start, int end,
+                   int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+
+  mod_assign temp;
+
+  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT})));
+
+  temp.name = source_tokens[start].value;
+
+  start++;
+  CHECK_SYMBOL("%=");
+
+  start++; // start should stay here now
+
+  for (new_end = start; new_end < end; new_end++) {
+    if (source_tokens[new_end].type == lex::type::NEWLINE) {
+      break;
+    }
+  }
+
+  return temp;
+}
+
 std::expected<namespace_definition, error>
 analyze_namespace(std::vector<lex::token> &source_tokens, int &start, int end,
                   int &new_end) {
@@ -754,6 +864,277 @@ analyze_namespace(std::vector<lex::token> &source_tokens, int &start, int end,
   return temp;
 }
 
+std::expected<if_definition, error>
+analyze_if_statement(std::vector<lex::token> &source_tokens, int &start,
+                     int end, int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  if_definition temp;
+  start++;
+  CHECK_SYMBOL(":");
+  new_end = start;
+
+  while (new_end < end && source_tokens[new_end].value != "{") {
+    new_end++;
+  }
+
+  if (new_end == end)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+
+  new_end++;
+
+  if (new_end == end - 1)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[new_end].line});
+
+  int open_brackets = 1;
+  for (int i = new_end; i < end; i++) {
+    if (source_tokens[i] == lex::token{lex::type::SYMBOL, "}"}) {
+      open_brackets--;
+      if (open_brackets == 0) {
+        new_end = i;
+        break;
+      }
+    } else if (source_tokens[i] == lex::token{lex::type::SYMBOL, "{"}) {
+      open_brackets++;
+    }
+  }
+
+  if (open_brackets != 0) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+    // so that it's the line of the unclosed brace that gets the error
+  }
+
+  if (new_end == end) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_TOKEN, source_tokens[end - 1].line});
+  }
+
+  return temp;
+}
+
+std::expected<while_definition, error>
+analyze_while_statement(std::vector<lex::token> &source_tokens, int &start,
+                        int end, int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  while_definition temp;
+  start++;
+  CHECK_SYMBOL(":");
+  new_end = start;
+
+  while (new_end < end && source_tokens[new_end].value != "{") {
+    new_end++;
+  }
+
+  if (new_end == end)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+
+  new_end++;
+
+  if (new_end == end - 1)
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[new_end].line});
+
+  int open_brackets = 1;
+  for (; new_end < end; new_end++) {
+    if (source_tokens[new_end] == lex::token{lex::type::SYMBOL, "}"}) {
+      open_brackets--;
+      if (open_brackets == 0) {
+        break;
+      }
+    } else if (source_tokens[new_end] == lex::token{lex::type::SYMBOL, "{"}) {
+      open_brackets++;
+    }
+  }
+
+  if (open_brackets != 0) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+    // so that it's the line of the unclosed brace that gets the error
+  }
+
+  if (new_end == end) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_TOKEN, source_tokens[end - 1].line});
+  }
+
+  return temp;
+}
+
+std::expected<handler, error>
+analyze_handler(std::vector<lex::token> &source_tokens, int &start, int end,
+                int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  handler temp;
+  start++;
+  new_end = start;
+
+  while (new_end < end && source_tokens[new_end].value != "{") {
+    new_end++;
+  }
+
+  if (new_end == end) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[end - 1].line});
+  }
+
+  return temp;
+}
+
+std::expected<mem_extract, error>
+analyze_memory_extraction(std::vector<lex::token> &source_tokens, int &start,
+                          int end, int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  mem_extract temp;
+  start += 2;
+  new_end = start;
+
+  while (new_end < end && source_tokens[new_end].type != lex::type::NEWLINE) {
+    new_end++;
+  }
+
+  return temp;
+}
+
+std::expected<to_cast, error>
+analyze_to_cast(std::vector<lex::token> &source_tokens, int &start, int end,
+                int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+  to_cast temp;
+
+  CHECK_IF_TEXT
+  temp.name = source_tokens[start].value;
+
+  start += 2;
+
+  CHECK_IF_TEXT
+  temp.new_type = source_tokens[start].value;
+  new_end = start;
+
+  return temp;
+}
+
+std::expected<as_cast, error>
+analyze_as_cast(std::vector<lex::token> &source_tokens, int &start, int end,
+                int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+  as_cast temp;
+
+  CHECK_IF_TEXT
+  temp.name = source_tokens[start].value;
+
+  start += 2;
+
+  CHECK_IF_TEXT
+  temp.new_type = source_tokens[start].value;
+  new_end = start;
+
+  return temp;
+}
+
+std::expected<mem_inject, error>
+analyze_memory_injection(std::vector<lex::token> &source_tokens, int &start,
+                         int end, int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  mem_inject temp;
+  start += 2;
+  new_end = start;
+
+  while (new_end < end && source_tokens[new_end].type != lex::type::NEWLINE) {
+    new_end++;
+  }
+
+  return temp;
+}
+
+std::expected<function_call, error>
+analyze_function_call(std::vector<lex::token> &source_tokens, int &start,
+                      int end, int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  function_call temp;
+
+  temp.result = source_tokens[start].value;
+  start += 2;
+
+  CHECK_IF_TEXT
+
+  temp.name.push_back(source_tokens[start].value);
+
+  while (true) {
+    start++;
+    CHECK(validate_token(ARRAY(
+        expected_token, {lex::type::SYMBOL, ARRAY(std::string, "(", "[", ".")},
+        {lex::type::NEWLINE})));
+
+    if (source_tokens[start] == lex::token{lex::type::SYMBOL, "."}) {
+      start++;
+      CHECK_IF_TEXT
+      temp.name.push_back(source_tokens[start].value);
+    } else
+      break;
+  }
+
+  if (source_tokens[start] == lex::token{lex::type::SYMBOL, "("}) {
+    if (start + 1 < end && source_tokens[start + 1].value == ")") {
+      start++;
+    } else {
+      while (true) {
+        start++;
+        CHECK_IF_TEXT
+        temp.paren_params.push_back(source_tokens[start].value);
+
+        start++;
+        CHECK_SYMBOL(",", ")");
+        if (source_tokens[start] == lex::token{lex::type::SYMBOL, ")"}) {
+          break;
+        }
+      }
+    }
+  }
+
+  if (source_tokens[start] == lex::token{lex::type::SYMBOL, "["}) {
+    if (start + 1 < end && source_tokens[start + 1].value == "]") {
+      start++;
+    } else {
+      while (true) {
+        start++;
+        CHECK_IF_TEXT
+        temp.brack_params.push_back(source_tokens[start].value);
+
+        start++;
+        CHECK_SYMBOL(",", "]");
+        if (source_tokens[start] == lex::token{lex::type::SYMBOL, "]"}) {
+          break;
+        }
+      }
+    }
+  }
+
+  new_end = start;
+  return temp;
+}
+
+std::expected<return_keyword, error>
+analyze_return(std::vector<lex::token> &source_tokens, int &start, int end,
+               int &new_end) {
+  return_keyword temp;
+
+  start++;
+  new_end = start;
+  while (new_end < end && source_tokens[new_end].type != lex::type::NEWLINE)
+    new_end++;
+
+  return temp;
+}
+
 std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
                                    int &start, int end, int &new_end,
                                    bool &inside_is_expression) {
@@ -764,7 +1145,8 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
   // TODO: implement function filling out an ast definition, placing index
   // right after it, and moving new_end to the end of the block
 
-  CHECK(validate_token(std::array<expected_token, 1>{{lex::type::TEXT, {}}}));
+  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT},
+                             {lex::type::SYMBOL, ARRAY(std::string, ":")})));
 
   if (source_tokens[start] ==
       lex::token{lex::type::TEXT, "fn"}) { // if its a function def token
@@ -781,12 +1163,25 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
     result = TRY(analyze_const(source_tokens, start, end, new_end));
   } else if (source_tokens[start] == lex::token{lex::type::TEXT, "ns"}) {
     result = TRY(analyze_namespace(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "if"}) {
+    result = TRY(analyze_if_statement(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "while"}) {
+    result = TRY(analyze_while_statement(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::SYMBOL, ":"}) {
+    inside_is_expression = true;
+    result = TRY(analyze_handler(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "return"}) {
+    result = TRY(analyze_return(source_tokens, start, end, new_end));
+    inside_is_expression = start < new_end;
   }
 
   else {
     start++;
-    auto symbols = ARRAY(std::string, "=", "::", "*=", "+=");
-    CHECK(validate_token(ARRAY(expected_token, {lex::type::SYMBOL, symbols})));
+    auto symbols = ARRAY(std::string, "=",
+                         "::", "*=", "+=", "/=", "-=", "%=", "<~", "~>", "~");
+    CHECK(validate_token(
+        ARRAY(expected_token, {lex::type::SYMBOL, symbols},
+              {lex::type::TEXT, ARRAY(std::string, "to", "as")})));
 
     if (source_tokens[start].value == "=") {
       start--;
@@ -808,6 +1203,37 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
       start--;
       inside_is_expression = true;
       result = TRY(analyze_add_assign(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "-=") {
+      start--;
+      inside_is_expression = true;
+      result = TRY(analyze_sub_assign(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "/=") {
+      start--;
+      inside_is_expression = true;
+      result = TRY(analyze_div_assign(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "%=") {
+      start--;
+      inside_is_expression = true;
+      result = TRY(analyze_mod_assign(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "<~") {
+      start--;
+      inside_is_expression = true;
+      result =
+          TRY(analyze_memory_extraction(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "~>") {
+      start--;
+      inside_is_expression = true;
+      result =
+          TRY(analyze_memory_injection(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "to") {
+      start--;
+      result = TRY(analyze_to_cast(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "as") {
+      start--;
+      result = TRY(analyze_as_cast(source_tokens, start, end, new_end));
+    } else if (source_tokens[start].value == "~") {
+      start--;
+      result = TRY(analyze_function_call(source_tokens, start, end, new_end));
     }
   }
 
@@ -821,56 +1247,127 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
 
   if (start >= end)
     return std::unexpected(
-        error{error_code::UNEXPECTED_EOF, source_tokens[start].line});
+        error{error_code::UNEXPECTED_EOF,
+              source_tokens.empty() ? 1 : source_tokens.back().line});
 
-  // TODO: eventually do pratt parsing here
-  // right now im in a rush so im just gonna implement the bare minimimum
-  // to get my tests to run
+  bool waiting = true;
+  std::unordered_map<std::string, int> precedence = {
+      {"+", 2}, {"-", 2},  {"*", 3},  {"/", 3},  {"%", 3},  {"n", 4},
+      {"p", 4}, {"^", 4},  {"!", 4},  {">", 1},  {"&&", 0}, {"||", 0},
+      {"<", 1}, {"==", 1}, {"!=", 1}, {">=", 1}, {"<=", 1}, {".", 5}};
 
-  root->inside = new ast_node{};
-  root->outside = new ast_node{};
-  ast_node *value = root;
+  std::unordered_map<std::string, info> operator_map = {
+      {"+", add{}},    {"-", sub{}},      {"*", mul{}},      {"/", div{}},
+      {"%", mod{}},    {"n", negative{}}, {"p", positive{}}, {"^", interpret{}},
+      {"!", not_op{}}, {">", gt{}},       {"&&", and_op{}},  {"||", or_op{}},
+      {"<", lt{}},     {"==", eq{}},      {"!=", ne{}},      {">=", ge{}},
+      {"<=", le{}},    {".", dot{}}};
 
-  if (source_tokens[start] == lex::token{lex::type::SYMBOL, "-"}) {
-    root->info = negative{};
-    value = root->inside;
-    start++;
+  std::stack<lex::token> out = {};
+  std::stack<lex::token> stack = {};
 
-    value->inside = new ast_node{};
-    value->outside = new ast_node{};
-
-    root->outside->info = none{};
-  }
-
-  value->inside->info = none{};
-  value->outside->info = none{};
-
-  if (source_tokens[start].type == lex::type::TEXT) {
-    start++;
-    if (start == end) {
-      value->info = variable{source_tokens[start - 1].value};
-    } else if (source_tokens[start] == lex::token{lex::type::SYMBOL, "."}) {
-      if (start + 2 < end &&
-          source_tokens[start + 2] == lex::token{lex::type::SYMBOL, "("}) {
-        value->info = function_access{source_tokens[start - 1].value,
-                                      source_tokens[start + 1].value,
-                                      {source_tokens[start + 3].value},
-                                      {}};
-
-      } else if (start + 2 < end && source_tokens[start + 2] ==
-                                        lex::token{lex::type::SYMBOL, "."}) {
-        value->info = layered_access{{source_tokens[start - 1].value,
-                                      source_tokens[start + 1].value,
-                                      source_tokens[start + 3].value}};
+  for (int i = start; i < end; i++) {
+    lex::token token = source_tokens[i];
+    if (token.type != lex::type::SYMBOL) {
+      out.push(token);
+      waiting = false;
+    } else if (token.value == "(") {
+      stack.push(token);
+      waiting = true;
+    } else if (token.value == ")") {
+      while (!stack.empty() && stack.top().value != "(") {
+        out.push(stack.top());
+        stack.pop();
+      }
+      if (stack.empty())
+        return std::unexpected(error{error_code::UNEXPECTED_TOKEN, token.line});
+      stack.pop();
+      waiting = false;
+    } else {
+      lex::token o;
+      if (token.value == "-" && waiting) {
+        o = lex::token{lex::type::SYMBOL, "n"};
+      } else if (token.value == "+" && waiting) {
+        o = lex::token{lex::type::SYMBOL, "p"};
+      } else if (token.value == "!" && waiting) {
+        o = lex::token{lex::type::SYMBOL, "!"};
+      } else if (token.value == "^" && waiting) {
+        o = lex::token{lex::type::SYMBOL, "^"};
       } else
-        value->info = access{source_tokens[start - 1].value,
-                             source_tokens[start + 1].value};
+        o = token;
+
+      if (operator_map.find(o.value) == operator_map.end())
+        return std::unexpected(error{error_code::UNEXPECTED_TOKEN, token.line});
+
+      bool is_unary = (o.value == "n" || o.value == "p" || o.value == "!" ||
+                       o.value == "^");
+      while (!stack.empty() && stack.top().value != "(" &&
+             (precedence[stack.top().value] > precedence[o.value] ||
+              (!is_unary &&
+               precedence[stack.top().value] == precedence[o.value]))) {
+        out.push(stack.top());
+        stack.pop();
+      }
+      stack.push(o);
+      waiting = true;
     }
-  } else {
-    // in this case it'd be a number
-    value->info = literal_value{source_tokens[start].value};
   }
 
+  while (stack.size() != 0) {
+    if (stack.top().value == "(")
+      return std::unexpected(
+          error{error_code::UNEXPECTED_TOKEN, stack.top().line});
+    out.push(stack.top());
+    stack.pop();
+  }
+
+  std::function<ast_node *()> construct = [&]() -> ast_node * {
+    if (out.empty())
+      return nullptr;
+
+    lex::token token = out.top();
+    out.pop();
+
+    ast_node *origin = root;
+    if (token.type != lex::type::SYMBOL) {
+      if (token.type == lex::type::TEXT)
+        root->info = variable{token.value};
+      else
+        root->info = literal_value{token.value};
+      root->inside = nullptr;
+      root->outside = nullptr;
+      return origin;
+    }
+
+    root->info = operator_map[token.value];
+    root->inside = new ast_node{};
+    root->outside = new ast_node{};
+
+    if (token.value == "n" || token.value == "p" || token.value == "!" ||
+        token.value == "^") {
+      root = origin->inside;
+      origin->outside = nullptr;
+      if (construct() == nullptr)
+        return nullptr;
+    } else {
+      root = origin->outside;
+      if (construct() == nullptr)
+        return nullptr;
+      root = origin->inside;
+      if (construct() == nullptr)
+        return nullptr;
+    }
+
+    root = origin;
+    return origin;
+  };
+
+  ast_node *result = construct();
+  if (result == nullptr || !out.empty())
+    return std::unexpected(
+        error{error_code::UNEXPECTED_TOKEN, source_tokens[end - 1].line});
+
+  root = result;
   return {};
 }
 
@@ -882,7 +1379,7 @@ std::expected<void, error> generate_ast(ast_node *root,
     return {};
   }
 
-  if (source_tokens[start].type == lex::type::NEWLINE) {
+  while (start < end && source_tokens[start].type == lex::type::NEWLINE) {
     start++;
   }
 
@@ -891,7 +1388,7 @@ std::expected<void, error> generate_ast(ast_node *root,
     return {};
   }
 
-  int inside_end = 0;
+  int inside_end = start;
   bool inside_is_expression = false;
   root->info =
       TRY(analyze(source_tokens, start, end, inside_end, inside_is_expression));
@@ -912,6 +1409,8 @@ std::expected<void, error> generate_ast(ast_node *root,
 }
 
 void print_ast(ast_node *root, std::string tabs) {
+  if (root == nullptr)
+    return;
 
   if (std::holds_alternative<function_definition>(root->info)) {
     function_definition temp = std::get<function_definition>(root->info);
@@ -954,7 +1453,8 @@ void print_ast(ast_node *root, std::string tabs) {
     }
 
     std::cout << '\n' << tabs << "  Returning Parameter: ";
-    std::cout << temp.result.name << " (";
+    if (temp.result.types.size() != 0)
+      std::cout << temp.result.name << " (";
 
     for (int j = 0; j < temp.result.types.size(); j++) {
       std::cout << temp.result.types[j];
@@ -972,6 +1472,7 @@ void print_ast(ast_node *root, std::string tabs) {
       break;
     default:
       // NOT HANDLED YET
+      break;
     }
 
     std::cout << "\n\n";
@@ -1060,6 +1561,26 @@ void print_ast(ast_node *root, std::string tabs) {
     std::cout << tabs << "[outside]\n";
     print_ast(root->outside, std::string(tabs.size() + 2, ' '));
 
+  } else if (std::holds_alternative<mem_extract>(root->info)) {
+    std::cout << tabs << "Memory Extraction";
+
+    std::cout << "\n\n";
+    std::cout << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+
+  } else if (std::holds_alternative<mem_inject>(root->info)) {
+    std::cout << tabs << "Memory Injection";
+
+    std::cout << "\n\n";
+    std::cout << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+
   } else if (std::holds_alternative<variable_definition>(root->info)) {
     variable_definition temp = std::get<variable_definition>(root->info);
     std::cout << tabs << "Bind\n"
@@ -1075,7 +1596,7 @@ void print_ast(ast_node *root, std::string tabs) {
 
   } else if (std::holds_alternative<none>(root->info)) {
   } else if (std::holds_alternative<negative>(root->info)) {
-    std::cout << tabs << "Unary Negative";
+    std::cout << tabs << "Negative";
 
     std::cout << "\n\n";
     std::cout << tabs << "[inside]\n";
@@ -1125,20 +1646,6 @@ void print_ast(ast_node *root, std::string tabs) {
     std::cout << tabs << "[outside]\n";
     print_ast(root->outside, std::string(tabs.size() + 2, ' '));
 
-  } else if (std::holds_alternative<layered_access>(root->info)) {
-    layered_access temp = std::get<layered_access>(root->info);
-    std::cout << tabs << "Layered Access\n"
-              << tabs << "  First: " << temp.layers[0] << '\n'
-              << tabs << "  Second: " << temp.layers[1] << '\n'
-              << tabs << "  Third: " << temp.layers[2];
-    // in the current tests, there are only three layers
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
   } else if (std::holds_alternative<variable>(root->info)) {
     variable temp = std::get<variable>(root->info);
     std::cout << tabs << "Variable\n" << tabs << "  Name: " << temp.name;
@@ -1160,8 +1667,103 @@ void print_ast(ast_node *root, std::string tabs) {
 
     std::cout << tabs << "[outside]\n";
     print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<add>(root->info)) {
+    std::cout << tabs << "Add";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<sub>(root->info)) {
+    std::cout << tabs << "Subtract";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<mul>(root->info)) {
+    std::cout << tabs << "Multiply";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<div>(root->info)) {
+    std::cout << tabs << "Divide";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<mod>(root->info)) {
+    std::cout << tabs << "Mod";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<and_op>(root->info)) {
+    std::cout << tabs << "And";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<or_op>(root->info)) {
+    std::cout << tabs << "Or";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<gt>(root->info)) {
+    std::cout << tabs << "Greater Than";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<lt>(root->info)) {
+    std::cout << tabs << "Less Than";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<eq>(root->info)) {
+    std::cout << tabs << "Equal";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<ne>(root->info)) {
+    std::cout << tabs << "Not Equal";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<ge>(root->info)) {
+    std::cout << tabs << "Greater Than or Equal";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<le>(root->info)) {
+    std::cout << tabs << "Less Than or Equal";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<dot>(root->info)) {
+    std::cout << tabs << "Dot";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+    std::cout << tabs << "[outside]\n";
+    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<positive>(root->info)) {
+    std::cout << tabs << "Positive";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<not_op>(root->info)) {
+    std::cout << tabs << "Not";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
+  } else if (std::holds_alternative<interpret>(root->info)) {
+    std::cout << tabs << "Interpret";
+    std::cout << "\n\n" << tabs << "[inside]\n";
+    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
   }
-  // fn enum const ns assign bind mul_assign add_assign none
 }
 
 } // namespace ast

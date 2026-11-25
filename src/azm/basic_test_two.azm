@@ -1,5 +1,0 @@
-const secret_number = 13
-
-fn add_secret_number -> result: i/f {
-  result += 13
-}
