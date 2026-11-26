@@ -3,7 +3,6 @@ module;
 #include <array>
 #include <expected>
 #include <functional>
-#include <iostream>
 #include <span>
 #include <stack>
 #include <string>
@@ -87,6 +86,10 @@ struct add_assign {
   std::string name;
 };
 
+struct asm_keyword {
+  std::vector<lex::token> code;
+};
+
 struct sub_assign {
   std::string name;
 };
@@ -159,11 +162,29 @@ struct not_op {};    // also unary
 
 // these 3 next ones have no children (no inside and no outside)
 struct literal_value {
+  lex::type type;
   std::string value;
 };
 
 struct variable { // functions that don't have any params also go here
   std::string name;
+};
+
+struct param {
+  std::string name;
+  std::vector<std::string> types;
+};
+
+enum class opt_level { NONE, WINDOWED_STOKE, FULL_STOKE };
+
+struct function_definition {
+  std::string name;
+
+  std::vector<param> paren_params;
+  std::vector<param> brack_params;
+  param result;
+
+  opt_level optimization;
 };
 
 struct function_call {
@@ -213,9 +234,6 @@ struct drop { // -- symbol, no inside
   std::vector<std::string> names;
 };
 
-struct drop_all { // -* symbol, no inside
-};
-
 struct to_cast {
   std::string name;
   std::string new_type;
@@ -224,23 +242,6 @@ struct to_cast {
 struct as_cast {
   std::string name;
   std::string new_type;
-};
-
-struct param {
-  std::string name;
-  std::vector<std::string> types;
-};
-
-enum class opt_level { NONE, WINDOWED_STOKE, FULL_STOKE };
-
-struct function_definition {
-  std::string name;
-
-  std::vector<param> paren_params;
-  std::vector<param> brack_params;
-  param result;
-
-  opt_level optimization;
 };
 
 struct struct_member {
@@ -272,22 +273,20 @@ struct mem_inject {
   std::string thing;
 };
 
-using info = std::variant<
-    layered_access, function_access, namespace_definition, function_definition,
-    struct_definition, union_definition, none, requires_definition,
-    variable_definition, assign, add_assign, sub_assign, mul_assign, div_assign,
-    mod_assign, memory_assign, memory_access, memory_add_assign,
-    memory_sub_assign, memory_mul_assign, memory_div_assign, memory_mod_assign,
-    if_definition, while_definition, handler, const_definition, add, sub, mul,
-    div, mod, and_op, or_op, interpret, negative, positive, not_op,
-    literal_value, variable, function_call, inline_assembly, struct_init,
-    access, drop, drop_all, to_cast, as_cast, enum_definition, gt, lt, eq, ne,
-    ge, le, dot, mem_extract, mem_inject, return_keyword>;
+using info =
+    std::variant<namespace_definition, function_definition, struct_definition,
+                 none, variable_definition, assign, add_assign, sub_assign,
+                 mul_assign, div_assign, mod_assign, if_definition,
+                 while_definition, handler, const_definition, add, sub, mul,
+                 div, mod, and_op, or_op, negative, positive, not_op,
+                 literal_value, variable, function_call, drop, to_cast, as_cast,
+                 enum_definition, gt, lt, eq, ne, ge, le, dot, mem_extract,
+                 mem_inject, return_keyword, asm_keyword>;
 
-struct ast_node {
+struct node {
   info info;
-  ast_node *inside;
-  ast_node *outside;
+  node *inside;
+  node *outside;
 };
 
 struct expected_token {
@@ -1135,6 +1134,55 @@ analyze_return(std::vector<lex::token> &source_tokens, int &start, int end,
   return temp;
 }
 
+std::expected<asm_keyword, error>
+analyze_asm(std::vector<lex::token> &source_tokens, int &start, int end,
+            int &new_end) {
+  asm_keyword temp;
+
+  start++;
+
+  while (start < end && source_tokens[start].type != lex::type::NEWLINE) {
+    temp.code.push_back(source_tokens[start]);
+  }
+
+  new_end = start;
+  return temp;
+}
+
+std::expected<drop, error> analyze_drop(std::vector<lex::token> &source_tokens,
+                                        int &start, int end, int &new_end) {
+  DEFINE_VALIDATE_TOKEN
+  drop temp;
+
+  start++;
+  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT},
+                             {lex::type::SYMBOL, ARRAY(std::string, "*")})));
+
+  if (source_tokens[start] == lex::token{lex::type::SYMBOL, "*"}) {
+    temp.names.push_back("*");
+    return temp;
+  }
+
+  temp.names.push_back(source_tokens[start].value);
+
+  while (true) {
+    start++;
+    CHECK(validate_token(ARRAY(expected_token,
+                               {lex::type::SYMBOL, ARRAY(std::string, ",")},
+                               {lex::type::NEWLINE})));
+
+    if (source_tokens[start] == lex::token{lex::type::SYMBOL, ","}) {
+      start++;
+      CHECK_IF_TEXT
+      temp.names.push_back(source_tokens[start].value);
+    } else
+      break;
+  }
+
+  new_end = start;
+  return temp;
+}
+
 std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
                                    int &start, int end, int &new_end,
                                    bool &inside_is_expression) {
@@ -1145,8 +1193,9 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
   // TODO: implement function filling out an ast definition, placing index
   // right after it, and moving new_end to the end of the block
 
-  CHECK(validate_token(ARRAY(expected_token, {lex::type::TEXT},
-                             {lex::type::SYMBOL, ARRAY(std::string, ":")})));
+  CHECK(validate_token(
+      ARRAY(expected_token, {lex::type::TEXT},
+            {lex::type::SYMBOL, ARRAY(std::string, ":", "--", "&")})));
 
   if (source_tokens[start] ==
       lex::token{lex::type::TEXT, "fn"}) { // if its a function def token
@@ -1161,7 +1210,7 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
   } else if (source_tokens[start] == lex::token{lex::type::TEXT, "const"}) {
     inside_is_expression = true;
     result = TRY(analyze_const(source_tokens, start, end, new_end));
-  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "ns"}) {
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "_external"}) {
     result = TRY(analyze_namespace(source_tokens, start, end, new_end));
   } else if (source_tokens[start] == lex::token{lex::type::TEXT, "if"}) {
     result = TRY(analyze_if_statement(source_tokens, start, end, new_end));
@@ -1172,7 +1221,10 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
     result = TRY(analyze_handler(source_tokens, start, end, new_end));
   } else if (source_tokens[start] == lex::token{lex::type::TEXT, "return"}) {
     result = TRY(analyze_return(source_tokens, start, end, new_end));
-    inside_is_expression = start < new_end;
+  } else if (source_tokens[start] == lex::token{lex::type::SYMBOL, "--"}) {
+    result = TRY(analyze_drop(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::SYMBOL, "&"}) {
+    result = TRY(analyze_asm(source_tokens, start, end, new_end));
   }
 
   else {
@@ -1241,7 +1293,7 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
 }
 
 std::expected<void, error>
-generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
+generate_expression_ast(node *root, std::vector<lex::token> &source_tokens,
                         int start, int end) {
   DEFINE_VALIDATE_TOKEN
 
@@ -1257,11 +1309,11 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
       {"<", 1}, {"==", 1}, {"!=", 1}, {">=", 1}, {"<=", 1}, {".", 5}};
 
   std::unordered_map<std::string, info> operator_map = {
-      {"+", add{}},    {"-", sub{}},      {"*", mul{}},      {"/", div{}},
-      {"%", mod{}},    {"n", negative{}}, {"p", positive{}}, {"^", interpret{}},
-      {"!", not_op{}}, {">", gt{}},       {"&&", and_op{}},  {"||", or_op{}},
-      {"<", lt{}},     {"==", eq{}},      {"!=", ne{}},      {">=", ge{}},
-      {"<=", le{}},    {".", dot{}}};
+      {"+", add{}}, {"-", sub{}},      {"*", mul{}},      {"/", div{}},
+      {"%", mod{}}, {"n", negative{}}, {"p", positive{}}, {"!", not_op{}},
+      {">", gt{}},  {"&&", and_op{}},  {"||", or_op{}},   {"<", lt{}},
+      {"==", eq{}}, {"!=", ne{}},      {">=", ge{}},      {"<=", le{}},
+      {".", dot{}}};
 
   std::stack<lex::token> out = {};
   std::stack<lex::token> stack = {};
@@ -1291,16 +1343,13 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
         o = lex::token{lex::type::SYMBOL, "p"};
       } else if (token.value == "!" && waiting) {
         o = lex::token{lex::type::SYMBOL, "!"};
-      } else if (token.value == "^" && waiting) {
-        o = lex::token{lex::type::SYMBOL, "^"};
       } else
         o = token;
 
       if (operator_map.find(o.value) == operator_map.end())
         return std::unexpected(error{error_code::UNEXPECTED_TOKEN, token.line});
 
-      bool is_unary = (o.value == "n" || o.value == "p" || o.value == "!" ||
-                       o.value == "^");
+      bool is_unary = (o.value == "n" || o.value == "p" || o.value == "!");
       while (!stack.empty() && stack.top().value != "(" &&
              (precedence[stack.top().value] > precedence[o.value] ||
               (!is_unary &&
@@ -1321,27 +1370,27 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
     stack.pop();
   }
 
-  std::function<ast_node *()> construct = [&]() -> ast_node * {
+  std::function<node *()> construct = [&]() -> node * {
     if (out.empty())
       return nullptr;
 
     lex::token token = out.top();
     out.pop();
 
-    ast_node *origin = root;
+    node *origin = root;
     if (token.type != lex::type::SYMBOL) {
       if (token.type == lex::type::TEXT)
         root->info = variable{token.value};
       else
-        root->info = literal_value{token.value};
+        root->info = literal_value{token.type, token.value};
       root->inside = nullptr;
       root->outside = nullptr;
       return origin;
     }
 
     root->info = operator_map[token.value];
-    root->inside = new ast_node{};
-    root->outside = new ast_node{};
+    root->inside = new node{};
+    root->outside = new node{};
 
     if (token.value == "n" || token.value == "p" || token.value == "!" ||
         token.value == "^") {
@@ -1362,7 +1411,7 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
     return origin;
   };
 
-  ast_node *result = construct();
+  node *result = construct();
   if (result == nullptr || !out.empty())
     return std::unexpected(
         error{error_code::UNEXPECTED_TOKEN, source_tokens[end - 1].line});
@@ -1371,7 +1420,7 @@ generate_expression_ast(ast_node *root, std::vector<lex::token> &source_tokens,
   return {};
 }
 
-std::expected<void, error> generate_ast(ast_node *root,
+std::expected<void, error> generate_ast(node *root,
                                         std::vector<lex::token> &source_tokens,
                                         int start, int end) {
   if (start >= end) {
@@ -1394,7 +1443,7 @@ std::expected<void, error> generate_ast(ast_node *root,
       TRY(analyze(source_tokens, start, end, inside_end, inside_is_expression));
   // now start will become the start for the inside
 
-  root->inside = new ast_node{};
+  root->inside = new node{};
   if (inside_is_expression) {
     CHECK(generate_expression_ast(root->inside, source_tokens, start,
                                   inside_end));
@@ -1402,368 +1451,10 @@ std::expected<void, error> generate_ast(ast_node *root,
   } else
     CHECK(generate_ast(root->inside, source_tokens, start, inside_end));
 
-  root->outside = new ast_node{};
+  root->outside = new node{};
   CHECK(generate_ast(root->outside, source_tokens, inside_end + 1, end));
 
   return {};
-}
-
-void print_ast(ast_node *root, std::string tabs) {
-  if (root == nullptr)
-    return;
-
-  if (std::holds_alternative<function_definition>(root->info)) {
-    function_definition temp = std::get<function_definition>(root->info);
-    std::cout << tabs << "Function Definition\n"
-              << tabs << "  Name: " << temp.name << '\n';
-    std::cout << tabs << "  Parenthesis Parameters: ";
-    for (int i = 0; i < temp.paren_params.size(); i++) {
-      std::cout << temp.paren_params[i].name << " (";
-
-      for (int j = 0; j < temp.paren_params[i].types.size(); j++) {
-        std::cout << temp.paren_params[i].types[j];
-        if (j < temp.paren_params[i].types.size() - 1) {
-          std::cout << ", ";
-        } else {
-          std::cout << ")";
-        }
-      }
-
-      if (i < temp.paren_params.size() - 1) {
-        std::cout << ", ";
-      }
-    }
-
-    std::cout << '\n' << tabs << "  Bracket Parameters: ";
-    for (int i = 0; i < temp.brack_params.size(); i++) {
-      std::cout << temp.brack_params[i].name << " (";
-
-      for (int j = 0; j < temp.brack_params[i].types.size(); j++) {
-        std::cout << temp.brack_params[i].types[j];
-        if (j < temp.brack_params[i].types.size() - 1) {
-          std::cout << ", ";
-        } else {
-          std::cout << ")";
-        }
-      }
-
-      if (i < temp.brack_params.size() - 1) {
-        std::cout << ", ";
-      }
-    }
-
-    std::cout << '\n' << tabs << "  Returning Parameter: ";
-    if (temp.result.types.size() != 0)
-      std::cout << temp.result.name << " (";
-
-    for (int j = 0; j < temp.result.types.size(); j++) {
-      std::cout << temp.result.types[j];
-      if (j < temp.result.types.size() - 1) {
-        std::cout << ", ";
-      } else {
-        std::cout << ")";
-      }
-    }
-
-    std::cout << '\n' << tabs << "  Optimization Level: ";
-    switch (temp.optimization) {
-    case opt_level::NONE:
-      std::cout << "None";
-      break;
-    default:
-      // NOT HANDLED YET
-      break;
-    }
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<enum_definition>(root->info)) {
-    enum_definition temp = std::get<enum_definition>(root->info);
-    std::cout << tabs << "Enum Definition\n"
-              << tabs << "  Name: " << temp.name << '\n';
-
-    std::cout << tabs << "  Members: ";
-    for (int j = 0; j < temp.members.size(); j++) {
-      std::cout << temp.members[j];
-      if (j < temp.members.size() - 1) {
-        std::cout << ", ";
-      }
-    }
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<const_definition>(root->info)) {
-    const_definition temp = std::get<const_definition>(root->info);
-    std::cout << tabs << "Constant Definition\n"
-              << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<namespace_definition>(root->info)) {
-    namespace_definition temp = std::get<namespace_definition>(root->info);
-    std::cout << tabs << "Namespace Definition\n"
-              << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<assign>(root->info)) {
-    assign temp = std::get<assign>(root->info);
-    std::cout << tabs << "Assignment\n" << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<mul_assign>(root->info)) {
-    mul_assign temp = std::get<mul_assign>(root->info);
-    std::cout << tabs << "Multiplication Assignment\n"
-              << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<add_assign>(root->info)) {
-    add_assign temp = std::get<add_assign>(root->info);
-    std::cout << tabs << "Addition Assignment\n"
-              << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<mem_extract>(root->info)) {
-    std::cout << tabs << "Memory Extraction";
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<mem_inject>(root->info)) {
-    std::cout << tabs << "Memory Injection";
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<variable_definition>(root->info)) {
-    variable_definition temp = std::get<variable_definition>(root->info);
-    std::cout << tabs << "Bind\n"
-              << tabs << "  Name: " << temp.name << '\n'
-              << tabs << "  Register: " << temp.register_name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<none>(root->info)) {
-  } else if (std::holds_alternative<negative>(root->info)) {
-    std::cout << tabs << "Negative";
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<access>(root->info)) {
-    access temp = std::get<access>(root->info);
-    std::cout << tabs << "Access\n"
-              << tabs << "  Upper: " << temp.name << '\n'
-              << tabs << "  Lower: " << temp.member_name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<function_access>(root->info)) {
-    function_access temp = std::get<function_access>(root->info);
-    std::cout << tabs << "Function Call Access\n"
-              << tabs << "  Upper: " << temp.name << '\n'
-              << tabs << "  Lower: " << temp.member_name << '\n'
-              << tabs << "  Parenthesis Parameters: ";
-    for (int i = 0; i < temp.paren_params.size(); i++) {
-      std::cout << temp.paren_params[i];
-      if (i < temp.paren_params.size() - 1) {
-        std::cout << ", ";
-      }
-    }
-
-    std::cout << '\n' << tabs << "  Bracket Parameters: ";
-    for (int i = 0; i < temp.brack_params.size(); i++) {
-      std::cout << temp.brack_params[i];
-      if (i < temp.brack_params.size() - 1) {
-        std::cout << ", ";
-      }
-    }
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<variable>(root->info)) {
-    variable temp = std::get<variable>(root->info);
-    std::cout << tabs << "Variable\n" << tabs << "  Name: " << temp.name;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-
-  } else if (std::holds_alternative<literal_value>(root->info)) {
-    literal_value temp = std::get<literal_value>(root->info);
-    std::cout << tabs << "Literal Value\n" << tabs << "  Value: " << temp.value;
-
-    std::cout << "\n\n";
-    std::cout << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<add>(root->info)) {
-    std::cout << tabs << "Add";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<sub>(root->info)) {
-    std::cout << tabs << "Subtract";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<mul>(root->info)) {
-    std::cout << tabs << "Multiply";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<div>(root->info)) {
-    std::cout << tabs << "Divide";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<mod>(root->info)) {
-    std::cout << tabs << "Mod";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<and_op>(root->info)) {
-    std::cout << tabs << "And";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<or_op>(root->info)) {
-    std::cout << tabs << "Or";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<gt>(root->info)) {
-    std::cout << tabs << "Greater Than";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<lt>(root->info)) {
-    std::cout << tabs << "Less Than";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<eq>(root->info)) {
-    std::cout << tabs << "Equal";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<ne>(root->info)) {
-    std::cout << tabs << "Not Equal";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<ge>(root->info)) {
-    std::cout << tabs << "Greater Than or Equal";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<le>(root->info)) {
-    std::cout << tabs << "Less Than or Equal";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<dot>(root->info)) {
-    std::cout << tabs << "Dot";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-    std::cout << tabs << "[outside]\n";
-    print_ast(root->outside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<positive>(root->info)) {
-    std::cout << tabs << "Positive";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<not_op>(root->info)) {
-    std::cout << tabs << "Not";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-  } else if (std::holds_alternative<interpret>(root->info)) {
-    std::cout << tabs << "Interpret";
-    std::cout << "\n\n" << tabs << "[inside]\n";
-    print_ast(root->inside, std::string(tabs.size() + 2, ' '));
-  }
 }
 
 } // namespace ast

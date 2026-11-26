@@ -137,7 +137,8 @@ std::expected<void, error> lex(std::vector<token> &source_tokens,
       if (line[i] == '.') {
         current.type = type::FLOAT;
 
-      } else if (std::isalpha(line[i])) {
+      } else if (std::isalpha(line[i]) && (line[i] != 'b') &&
+                 (line[i] != 'x') && (line[i] != 'q') && (line[i] != 'f')) {
         return std::unexpected(error::NUMBER_BEFORE_TEXT);
 
       } else if (!isdigit(line[i])) {

@@ -1,4 +1,4 @@
-ns math {
+_external math {
   # very simple standard library
 
   const pi = 3.14
@@ -16,7 +16,7 @@ ns math {
   }
 }
 
-ns vehicles {
+_external vehicles {
   enum vehicles_list {
     boat
     car
@@ -30,7 +30,7 @@ ns vehicles {
   }
 }
 
-ns basic_test_two {
+_external basic_test_two {
   const secret_number = 13
 
   fn add_secret_number -> result: i/f {
@@ -40,7 +40,8 @@ ns basic_test_two {
 
 fn main {
   x :: eax = 5
-  y :: ebx
+  y :: ebx = 0
+  &add ebx, y # assembly support
 
   x ~ basic_test_two.add_secret_number
 

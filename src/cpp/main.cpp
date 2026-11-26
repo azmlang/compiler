@@ -5,7 +5,7 @@
 
 import compiler.lex;
 import compiler.ast;
-import compiler.gen;
+import compiler.svm;
 
 int main(int argc, char **argv) {
   if (argc < 1) {
