@@ -219,6 +219,8 @@ struct access { // . symbol for like struct_name.struct_member
   std::string member_name;
 };
 
+struct else_definition {};
+
 struct function_access {
   std::string name;
   std::string member_name;
@@ -264,6 +266,9 @@ struct enum_definition {
   std::vector<std::string> members;
 };
 
+struct break_keyword {};
+struct continue_keyword {};
+
 struct none {};
 
 struct mem_extract {
@@ -281,7 +286,8 @@ using info =
                  div, mod, and_op, or_op, negative, positive, not_op,
                  literal_value, variable, function_call, drop, to_cast, as_cast,
                  enum_definition, gt, lt, eq, ne, ge, le, dot, mem_extract,
-                 mem_inject, return_keyword, asm_keyword>;
+                 mem_inject, return_keyword, asm_keyword, else_definition,
+                 break_keyword, continue_keyword>;
 
 struct node {
   info info;
@@ -819,6 +825,45 @@ analyze_mod_assign(std::vector<lex::token> &source_tokens, int &start, int end,
   return temp;
 }
 
+std::expected<else_definition, error>
+analyze_else(std::vector<lex::token> &source_tokens, int &start, int end,
+             int &new_end) {
+
+  DEFINE_VALIDATE_TOKEN
+  else_definition temp;
+
+  start++;
+  CHECK_SYMBOL("{");
+
+  start++;
+
+  int open_brackets = 1;
+  for (int i = start; i < end; i++) {
+    if (source_tokens[i] == lex::token{lex::type::SYMBOL, "}"}) {
+      open_brackets--;
+      if (open_brackets == 0) {
+        new_end = i;
+        break;
+      }
+    } else if (source_tokens[i] == lex::token{lex::type::SYMBOL, "{"}) {
+      open_brackets++;
+    }
+  }
+
+  if (open_brackets != 0) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_EOF, source_tokens[start - 1].line});
+    // so that it's the line of the unclosed brace that gets the error
+  }
+
+  if (start == end) {
+    return std::unexpected(
+        error{error_code::UNEXPECTED_TOKEN, source_tokens[end].line});
+  }
+
+  return temp;
+}
+
 std::expected<namespace_definition, error>
 analyze_namespace(std::vector<lex::token> &source_tokens, int &start, int end,
                   int &new_end) {
@@ -991,6 +1036,7 @@ analyze_memory_extraction(std::vector<lex::token> &source_tokens, int &start,
 
   DEFINE_VALIDATE_TOKEN
   mem_extract temp;
+  temp.thing = source_tokens[start].value;
   start += 2;
   new_end = start;
 
@@ -1043,6 +1089,7 @@ analyze_memory_injection(std::vector<lex::token> &source_tokens, int &start,
 
   DEFINE_VALIDATE_TOKEN
   mem_inject temp;
+  temp.thing = source_tokens[start].value;
   start += 2;
   new_end = start;
 
@@ -1125,6 +1172,32 @@ std::expected<return_keyword, error>
 analyze_return(std::vector<lex::token> &source_tokens, int &start, int end,
                int &new_end) {
   return_keyword temp;
+
+  start++;
+  new_end = start;
+  while (new_end < end && source_tokens[new_end].type != lex::type::NEWLINE)
+    new_end++;
+
+  return temp;
+}
+
+std::expected<break_keyword, error>
+analyze_break(std::vector<lex::token> &source_tokens, int &start, int end,
+              int &new_end) {
+  break_keyword temp;
+
+  start++;
+  new_end = start;
+  while (new_end < end && source_tokens[new_end].type != lex::type::NEWLINE)
+    new_end++;
+
+  return temp;
+}
+
+std::expected<continue_keyword, error>
+analyze_continue(std::vector<lex::token> &source_tokens, int &start, int end,
+                 int &new_end) {
+  continue_keyword temp;
 
   start++;
   new_end = start;
@@ -1225,6 +1298,12 @@ std::expected<info, error> analyze(std::vector<lex::token> &source_tokens,
     result = TRY(analyze_drop(source_tokens, start, end, new_end));
   } else if (source_tokens[start] == lex::token{lex::type::SYMBOL, "&"}) {
     result = TRY(analyze_asm(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "else"}) {
+    result = TRY(analyze_else(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "break"}) {
+    result = TRY(analyze_break(source_tokens, start, end, new_end));
+  } else if (source_tokens[start] == lex::token{lex::type::TEXT, "continue"}) {
+    result = TRY(analyze_continue(source_tokens, start, end, new_end));
   }
 
   else {

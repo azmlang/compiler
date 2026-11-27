@@ -34,14 +34,16 @@ _external basic_test_two {
   const secret_number = 13
 
   fn add_secret_number -> result: i/f {
-    result += 13
+    result += secret_number
   }
 }
 
 fn main {
   x :: eax = 5
   y :: ebx = 0
-  &add ebx, y # assembly support
+
+  &add y, 3
+  # assembly support, variables work too
 
   x ~ basic_test_two.add_secret_number
 
@@ -55,5 +57,8 @@ fn main {
   z ~ vehicles.get_id(z)
 
   x ~> 5 * x - 5 / 2
+  # writing x to memory at a kernel-defined offset + that equation's result
+
   y <~ 5 * x + 1 / 3
+  # moving whatever is at memory at the offset + that equation's result INTO y
 }

@@ -1,7 +1,7 @@
 module;
 #include "macros.hpp"
+#include <cctype>
 #include <expected>
-#include <stack>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,35 +18,507 @@ std::unordered_set<std::string> general_registers = {"eax", "ebx", "ecx",
 std::unordered_set<std::string> xmm_registers = {
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
 
-enum class register_type { UNDEFINED, INT, FLOAT, DYNAMIC };
-enum class register_status { USER, COMPILER, BORROWED };
+enum class htype { XMM, GEN, LIT, MEM };
+enum class type { UNDEFINED, INT, FLOAT, DYNAMIC };
+enum class register_status { COMPILER, UNINITIALIZED, USER, BORROWED };
 
-std::unordered_map<std::string, register_type> register_types = {
-    {"eax", register_type::UNDEFINED},  {"ebx", register_type::UNDEFINED},
-    {"ecx", register_type::UNDEFINED},  {"edx", register_type::UNDEFINED},
-    {"edi", register_type::UNDEFINED},  {"esi", register_type::UNDEFINED},
-    {"xmm0", register_type::UNDEFINED}, {"xmm1", register_type::UNDEFINED},
-    {"xmm2", register_type::UNDEFINED}, {"xmm3", register_type::UNDEFINED},
-    {"xmm4", register_type::UNDEFINED}, {"xmm5", register_type::UNDEFINED},
-    {"xmm6", register_type::UNDEFINED}, {"xmm7", register_type::UNDEFINED},
+std::unordered_map<std::string, type> register_types = {
+    {"eax", type::UNDEFINED},  {"ebx", type::UNDEFINED},
+    {"ecx", type::UNDEFINED},  {"edx", type::UNDEFINED},
+    {"edi", type::UNDEFINED},  {"esi", type::UNDEFINED},
+    {"xmm0", type::UNDEFINED}, {"xmm1", type::UNDEFINED},
+    {"xmm2", type::UNDEFINED}, {"xmm3", type::UNDEFINED},
+    {"xmm4", type::UNDEFINED}, {"xmm5", type::UNDEFINED},
+    {"xmm6", type::UNDEFINED}, {"xmm7", type::UNDEFINED},
 };
 
 std::unordered_map<std::string, register_status> register_statuses = {
-    {"eax", register_status::COMPILER},  {"ebx", register_status::COMPILER},
-    {"ecx", register_status::COMPILER},  {"edx", register_status::COMPILER},
-    {"edi", register_status::COMPILER},  {"esi", register_status::COMPILER},
-    {"xmm0", register_status::COMPILER}, {"xmm1", register_status::COMPILER},
-    {"xmm2", register_status::COMPILER}, {"xmm3", register_status::COMPILER},
-    {"xmm4", register_status::COMPILER}, {"xmm5", register_status::COMPILER},
-    {"xmm6", register_status::COMPILER}, {"xmm7", register_status::COMPILER},
+    {"eax", register_status::UNINITIALIZED},
+    {"ebx", register_status::UNINITIALIZED},
+    {"ecx", register_status::UNINITIALIZED},
+    {"edx", register_status::UNINITIALIZED},
+    {"edi", register_status::UNINITIALIZED},
+    {"esi", register_status::UNINITIALIZED},
+    {"xmm0", register_status::UNINITIALIZED},
+    {"xmm1", register_status::UNINITIALIZED},
+    {"xmm2", register_status::UNINITIALIZED},
+    {"xmm3", register_status::UNINITIALIZED},
+    {"xmm4", register_status::UNINITIALIZED},
+    {"xmm5", register_status::UNINITIALIZED},
+    {"xmm6", register_status::UNINITIALIZED},
+    {"xmm7", register_status::UNINITIALIZED},
 };
 
-std::stack<std::string> hot_registers = {};
+enum class handler_type { IF, WHILE, NONE };
+handler_type current_handler_type = handler_type::NONE;
+
+std::string break_point;
+std::string continue_point;
+std::string return_point;
+int point_number = 0;
+// yeah. i call labels points because it sounds cooler
+// sue me
 
 std::unordered_map<std::string, std::string> variable_register_bindings = {};
 std::unordered_map<std::string, ast::literal_value> constants = {};
 
-namespace instructions {}
+struct arg {
+  std::string value;
+  htype htype; // hardware type
+  type type;
+};
+
+std::vector<type> stack;
+// remember to reset stack after assignments and things
+
+int get_stack_point(std::string &memory_access) {
+  // [ebp-4] is the first element
+  // [ebp-8] is the second element
+
+  std::string to_return = "";
+  for (int i = 0; i < memory_access.length(); i++) {
+    if (std::isdigit(memory_access[i])) {
+      to_return += memory_access[i];
+    }
+  }
+
+  return (std::stoi(to_return) / 4) - 1;
+}
+
+std::expected<arg, std::string> create_argument(std::string val,
+                                                bool must_be_register = false) {
+  arg one_arg;
+  one_arg.value = val;
+
+  if (general_registers.contains(one_arg.value))
+    one_arg.htype = htype::GEN;
+  else if (xmm_registers.contains(one_arg.value))
+    one_arg.htype = htype::XMM;
+  else if (one_arg.value[0] == '[')
+    one_arg.htype = htype::MEM;
+  else
+    one_arg.htype = htype::LIT;
+
+  if (must_be_register) {
+    if (one_arg.htype == htype::LIT || one_arg.htype == htype::MEM) {
+      return std::unexpected("Can't move into a literal, or this type of "
+                             "memory moving is not allowed");
+    } else
+      one_arg.type = register_types[one_arg.value];
+
+  } else {
+    if (one_arg.htype == htype::LIT) {
+      one_arg.type = one_arg.value.contains('.') ? type::FLOAT : type::INT;
+    } else if (one_arg.htype == htype::MEM) {
+      one_arg.type = stack[get_stack_point(one_arg.value)];
+
+    } else
+      one_arg.type = register_types[one_arg.value];
+  }
+
+  return one_arg;
+}
+
+std::string unique_point() {
+  return "_internal_point" + std::to_string(point_number++);
+}
+
+std::string
+get_next_general_register(std::unordered_set<std::string> not_these) {
+  for (const auto &r : general_registers) {
+    if (!not_these.contains(r)) {
+      return r;
+    }
+  }
+
+  return "";
+}
+
+std::string get_next_xmm_register(std::unordered_set<std::string> not_these) {
+  for (const auto &r : xmm_registers) {
+    if (!not_these.contains(r)) {
+      return r;
+    }
+  }
+
+  return "";
+}
+
+// instructions should handle xmm-general-literalrelationships, type checking,
+// etc
+namespace instructions {
+std::expected<void, std::string> move(std::string one, std::string two,
+                                      std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, true));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  if (one_arg.htype == htype::GEN && two_arg.htype == htype::GEN) {
+    assembly.push_back("mov " + one_arg.value + ", " + two_arg.value);
+  }
+
+  else if (one_arg.htype == htype::GEN && two_arg.htype == htype::LIT) {
+    assembly.push_back("section .data");
+    std::string float_point = unique_point();
+    assembly.push_back(float_point + " dd " + two_arg.value);
+    assembly.push_back("section .text");
+    assembly.push_back("mov " + one_arg.value + ", [" + float_point + "]");
+  }
+
+  else if (one_arg.htype == htype::GEN && two_arg.htype == htype::XMM) {
+    assembly.push_back("vmovd " + one_arg.value + ", " + two_arg.value);
+  }
+
+  else if (one_arg.htype == htype::GEN && two_arg.htype == htype::MEM) {
+    assembly.push_back("mov " + one_arg.value + ", " + two_arg.value);
+  }
+
+  else if (one_arg.htype == htype::XMM && two_arg.htype == htype::LIT) {
+    assembly.push_back("section .data");
+    std::string float_point = unique_point();
+    assembly.push_back(float_point + " dd " + two_arg.value);
+    assembly.push_back("section .text");
+    assembly.push_back("vmovd " + one_arg.value + ", [" + float_point + "]");
+  }
+
+  else if (one_arg.htype == htype::XMM && two_arg.htype == htype::GEN) {
+    assembly.push_back("vmovd " + one_arg.value + ", " + two_arg.value);
+  }
+
+  else if (one_arg.htype == htype::XMM && two_arg.htype == htype::XMM) {
+    assembly.push_back("vmovss " + one_arg.value + ", " + one_arg.value + ", " +
+                       two_arg.value);
+  }
+
+  else if (one_arg.htype == htype::XMM && two_arg.htype == htype::MEM) {
+    assembly.push_back("vmovd " + one_arg.value + ", " + two_arg.value);
+  }
+
+  return {};
+}
+
+std::expected<std::string, std::string>
+add(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+    CHECK(move(op1, one_arg.value, assembly));
+
+    std::string op2 =
+        get_next_xmm_register({one_arg.value, two_arg.value, op1});
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("vaddss " + op1 + ", " + op1 + ", " + op2);
+
+    assembly.push_back("push 0");
+    assembly.push_back("vmovd [esp], " + op1);
+    stack.push_back(type::FLOAT);
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+
+  } else if (one_arg.type == type::INT) {
+    assembly.push_back("push 0");
+    stack.push_back(type::INT);
+
+    std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+    assembly.push_back("push " + op1);
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::INT;
+
+    CHECK(move(op1, one_arg.value, assembly));
+    std::string op2 =
+        get_next_general_register({one_arg.value, two_arg.value, op1});
+    assembly.push_back("push " + op2);
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::INT;
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("add " + op1 + ", " + op2);
+    assembly.push_back("mov " + address + ", " + op1);
+
+    assembly.push_back("pop " + op2);
+    assembly.push_back("pop " + op1);
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+  }
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+subtract(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+    CHECK(move(op1, one_arg.value, assembly));
+
+    std::string op2 =
+        get_next_xmm_register({one_arg.value, two_arg.value, op1});
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("vsubss " + op1 + ", " + op1 + ", " + op2);
+
+    assembly.push_back("push 0");
+    assembly.push_back("vmovd [esp], " + op1);
+    stack.push_back(type::FLOAT);
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+
+  } else if (one_arg.type == type::INT) {
+    assembly.push_back("push 0");
+    stack.push_back(type::INT);
+
+    std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+    assembly.push_back("push " + op1);
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::INT;
+
+    CHECK(move(op1, one_arg.value, assembly));
+    std::string op2 =
+        get_next_general_register({one_arg.value, two_arg.value, op1});
+    assembly.push_back("push " + op2);
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::INT;
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("sub " + op1 + ", " + op2);
+    assembly.push_back("mov " + address + ", " + op1);
+
+    assembly.push_back("pop " + op2);
+    assembly.push_back("pop " + op1);
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+  }
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+multiply(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+    CHECK(move(op1, one_arg.value, assembly));
+
+    std::string op2 =
+        get_next_xmm_register({one_arg.value, two_arg.value, op1});
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("vmulss " + op1 + ", " + op1 + ", " + op2);
+
+    assembly.push_back("push 0");
+    assembly.push_back("vmovd [esp], " + op1);
+    stack.push_back(type::FLOAT);
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+
+  } else if (one_arg.type == type::INT) {
+    assembly.push_back("push 0");
+    stack.push_back(type::INT);
+
+    std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+    assembly.push_back("push " + op1);
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::INT;
+
+    CHECK(move(op1, one_arg.value, assembly));
+    std::string op2 =
+        get_next_general_register({one_arg.value, two_arg.value, op1});
+    assembly.push_back("push " + op2);
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::INT;
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("imul " + op1 + ", " + op2);
+    assembly.push_back("mov " + address + ", " + op1);
+
+    assembly.push_back("pop " + op2);
+    assembly.push_back("pop " + op1);
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+  }
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+divide(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+    CHECK(move(op1, one_arg.value, assembly));
+
+    std::string op2 =
+        get_next_xmm_register({one_arg.value, two_arg.value, op1});
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("vdivss " + op1 + ", " + op1 + ", " + op2);
+
+    assembly.push_back("push 0");
+    assembly.push_back("vmovd [esp], " + op1);
+    stack.push_back(type::FLOAT);
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+
+  } else if (one_arg.type == type::INT) {
+    return std::unexpected("INTEGER DIVISION IS NOT SUPPORTED");
+  }
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+mod(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    return std::unexpected("FLOAT MOD IS NOT SUPPORTED");
+  } else if (one_arg.type == type::INT) {
+    return std::unexpected("BECAUSE INT DIVISION ISNT SUPPORTED, INT MOD ALSO "
+                           "ISNT SUPPORTED. LOL");
+  }
+
+  return address;
+}
+
+std::expected<void, std::string>
+clear_stack(std::vector<std::string> &assembly) {
+  assembly.push_back("mov esp, ebp");
+
+  return {};
+}
+
+std::expected<void, std::string>
+create_point(std::string point_string, std::vector<std::string> &assembly) {
+  assembly.push_back(point_string + ":");
+
+  return {};
+}
+
+std::expected<void, std::string>
+unconditional_jump(std::string point_string,
+                   std::vector<std::string> &assembly) {
+  assembly.push_back("jmp " + point_string);
+
+  return {};
+}
+
+std::expected<void, std::string>
+jump_equals(std::string point_string, std::string o1, std::string o2,
+            std::vector<std::string> &assembly) {
+  assembly.push_back("cmp " + o1 + ", " + o2);
+  assembly.push_back("je " + point_string);
+
+  return {};
+}
+
+} // namespace instructions
 
 ast::literal_value convert_dot_to_constant(ast::node *root) {
   std::string constant_name = std::get<ast::variable>(root->inside->info).name;
@@ -121,11 +593,11 @@ locate_function(ast::node *root, std::string &name,
   return root;
 }
 
-register_type to_register_type(std::string type) {
+type to_register_type(std::string type) {
   if (type == "f")
-    return register_type::FLOAT;
+    return type::FLOAT;
   else
-    return register_type::INT;
+    return type::INT;
 }
 
 std::expected<std::string, std::string>
@@ -155,26 +627,27 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     switch (std::get<ast::literal_value>(current->info).type) {
     case lex::type::INT:
-      register_types[x->register_name] = register_type::INT;
+      register_types[x->register_name] = type::INT;
       break;
 
     case lex::type::FLOAT:
-      register_types[x->register_name] = register_type::FLOAT;
+      register_types[x->register_name] = type::FLOAT;
       break;
 
     default:
       break;
     }
 
-    hot_registers.push(x->register_name);
     std::string value = TRY(process(root->inside, assembly));
 
     register_statuses[x->register_name] = register_status::USER;
     variable_register_bindings[x->name] = x->register_name;
 
     if (value != x->register_name) {
-      instructions::move(x->register_name, value, assembly);
+      CHECK(instructions::move(x->register_name, value, assembly));
     }
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
 
     CHECK(process(root->outside, assembly));
   } else if (IS(asm_keyword)) {
@@ -275,9 +748,374 @@ process(ast::node *root, std::vector<std::string> &assembly) {
       variable_register_bindings[def->paren_params[i].name] =
           saved_vrb[call->paren_params[i]];
     }
+
+    std::string saved_return_point = return_point;
+    return_point = unique_point();
+    CHECK(process(location->inside, assembly));
+    CHECK(instructions::create_point(return_point, assembly));
+
+    // now to unroll everything
+    variable_register_bindings = saved_vrb;
+    constants = saved_constants;
+    return_point = saved_return_point;
+
+    CHECK(process(root->outside, assembly));
+
+  } else if (IS(return_keyword)) {
+    CHECK(instructions::unconditional_jump(return_point, assembly));
+    CHECK(process(root->outside, assembly));
+
+  } else if (IS(assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+
+    CHECK(instructions::move(variable_register_bindings[x->name], value,
+                             assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly));
+
+  } else if (IS(add_assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+    value = TRY(instructions::add(variable_register_bindings[x->name], value,
+                                  assembly));
+    CHECK(instructions::move(variable_register_bindings[x->name], value,
+                             assembly));
+
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+
+    CHECK(process(root->outside, assembly));
+  } else if (IS(sub_assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+
+    value = TRY(instructions::subtract(variable_register_bindings[x->name],
+                                       value, assembly));
+    CHECK(instructions::move(variable_register_bindings[x->name], value,
+                             assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly));
+  } else if (IS(mul_assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+
+    value = TRY(instructions::multiply(variable_register_bindings[x->name],
+                                       value, assembly));
+    CHECK(instructions::move(variable_register_bindings[x->name], value,
+                             assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly));
+  } else if (IS(div_assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+
+    CHECK(instructions::divide(variable_register_bindings[x->name], value,
+                               assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly));
+  } else if (IS(mod_assign)) {
+    std::string value = TRY(process(root->inside, assembly));
+
+    CHECK(instructions::mod(variable_register_bindings[x->name], value,
+                            assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly));
+  } else if (IS(if_definition)) {
+    handler_type saved_current_handler_type = current_handler_type;
+    current_handler_type = handler_type::IF;
+    CHECK(process(root->inside, assembly)); // does the handler
+    current_handler_type = saved_current_handler_type;
+    CHECK(process(root->outside, assembly)); // does the other stuff
+
+  } else if (IS(while_definition)) {
+    handler_type saved_current_handler_type = current_handler_type;
+    current_handler_type = handler_type::WHILE;
+    CHECK(process(root->inside, assembly)); // does the handler
+    current_handler_type = saved_current_handler_type;
+    CHECK(process(root->outside, assembly)); // does the other stuff
+
+  } else if ((std::holds_alternative<ast::handler>(root->info)) &&
+             current_handler_type == handler_type::WHILE) {
+    std::string skip_point = unique_point();
+    std::string evaluate_point = unique_point();
+
+    std::string saved_break_point = break_point;
+    break_point = skip_point;
+    std::string saved_continue_point = continue_point;
+    continue_point = evaluate_point;
+
+    CHECK(instructions::create_point(evaluate_point, assembly));
+    std::string condition =
+        TRY(process(root->inside, assembly)); // bool evaluation
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+
+    CHECK(instructions::jump_equals(skip_point, condition, "0",
+                                    assembly)); // if its false, go skip it
+    CHECK(process(root->outside, assembly));    // conditional jump into this
+
+    CHECK(instructions::unconditional_jump(evaluate_point, assembly));
+    CHECK(instructions::create_point(skip_point, assembly));
+
+    break_point = saved_break_point;
+    continue_point = saved_continue_point;
+
+    // TODO: add break and continue
+
+  } else if ((std::holds_alternative<ast::handler>(root->info)) &&
+             current_handler_type == handler_type::IF &&
+             std::holds_alternative<ast::else_definition>(
+                 root->outside->info)) {
+    std::string else_point = unique_point();
+    std::string skip_point = unique_point();
+
+    std::string condition =
+        TRY(process(root->inside, assembly)); // bool evaluation
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+
+    CHECK(instructions::jump_equals(else_point, condition, "0",
+                                    assembly)); // if its false, go skip it
+
+    CHECK(process(root->outside, assembly)); // conditional jump into this
+    CHECK(instructions::unconditional_jump(skip_point, assembly));
+
+    CHECK(instructions::create_point(else_point, assembly));
+    CHECK(process(root->inside->inside, assembly));
+    CHECK(instructions::create_point(skip_point, assembly));
+    CHECK(process(root->inside->outside, assembly));
+
+  } else if ((std::holds_alternative<ast::handler>(root->info)) &&
+             current_handler_type == handler_type::IF) {
+    std::string skip_point = unique_point();
+
+    std::string condition =
+        TRY(process(root->inside, assembly)); // bool evaluation
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+
+    CHECK(instructions::jump_equals(skip_point, condition, "0",
+                                    assembly)); // if its false, go skip it
+
+    CHECK(process(root->outside, assembly)); // conditional jump into this
+
+    CHECK(instructions::create_point(skip_point, assembly));
+
+  } else if (IS(break_keyword)) {
+    CHECK(instructions::unconditional_jump(break_point, assembly));
+    CHECK(process(root->outside, assembly));
+
+  } else if (IS(continue_keyword)) {
+    CHECK(instructions::unconditional_jump(continue_point, assembly));
+    CHECK(process(root->outside, assembly));
+  } else if (IS(variable)) {
+    if (!variable_register_bindings.contains(x->name)) {
+      if (constants.contains(x->name)) {
+        return constants[x->name].value;
+      }
+
+      return std::unexpected("Variable " + x->name + " doesn't exist");
+    }
+
+    return variable_register_bindings[x->name];
+  } else if (IS(literal_value)) {
+    return x->value;
+
+  } else if (IS(dot)) {
+    return convert_dot_to_constant(root).value;
+
+  } else if (IS(add)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::add(first, second, assembly));
+  } else if (IS(sub)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::subtract(first, second, assembly));
+  } else if (IS(mul)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::multiply(first, second, assembly));
+  } else if (IS(div)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::divide(first, second, assembly));
+  } else if (IS(mod)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::mod(first, second, assembly));
+  } else if (IS(and_op)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::and_op(first, second, assembly));
+  } else if (IS(or_op)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::or_op(first, second, assembly));
+  } else if (IS(negative)) {
+    std::string first = TRY(process(root->inside, assembly));
+
+    return TRY(instructions::negative(first, assembly));
+  } else if (IS(positive)) {
+    std::string first = TRY(process(root->inside, assembly));
+
+    return TRY(instructions::positive(first, assembly));
+  } else if (IS(not_op)) {
+    std::string first = TRY(process(root->inside, assembly));
+
+    return TRY(instructions::not_op(first, assembly));
+  } else if (IS(gt)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::greater_than(first, second, assembly));
+  } else if (IS(lt)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::less_than(first, second, assembly));
+  } else if (IS(eq)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::equal(first, second, assembly));
+  } else if (IS(ne)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::not_equal(first, second, assembly));
+  } else if (IS(ge)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::greater_equal(first, second, assembly));
+  } else if (IS(le)) {
+    std::string first = TRY(process(root->inside, assembly));
+    std::string second = TRY(process(root->outside, assembly));
+
+    return TRY(instructions::less_equal(first, second, assembly));
+  } else if (IS(else_definition)) { // if keyword handles the else keyword
+  } else if (IS(drop)) {
+    for (int i = 0; i < x->names.size(); i++) {
+      std::string &name = x->names[i];
+
+      if (name == "*") {
+        register_types = {
+            {"eax", type::UNDEFINED},  {"ebx", type::UNDEFINED},
+            {"ecx", type::UNDEFINED},  {"edx", type::UNDEFINED},
+            {"edi", type::UNDEFINED},  {"esi", type::UNDEFINED},
+            {"xmm0", type::UNDEFINED}, {"xmm1", type::UNDEFINED},
+            {"xmm2", type::UNDEFINED}, {"xmm3", type::UNDEFINED},
+            {"xmm4", type::UNDEFINED}, {"xmm5", type::UNDEFINED},
+            {"xmm6", type::UNDEFINED}, {"xmm7", type::UNDEFINED},
+        };
+
+        register_statuses = {
+            {"eax", register_status::COMPILER},
+            {"ebx", register_status::COMPILER},
+            {"ecx", register_status::COMPILER},
+            {"edx", register_status::COMPILER},
+            {"edi", register_status::COMPILER},
+            {"esi", register_status::COMPILER},
+            {"xmm0", register_status::COMPILER},
+            {"xmm1", register_status::COMPILER},
+            {"xmm2", register_status::COMPILER},
+            {"xmm3", register_status::COMPILER},
+            {"xmm4", register_status::COMPILER},
+            {"xmm5", register_status::COMPILER},
+            {"xmm6", register_status::COMPILER},
+            {"xmm7", register_status::COMPILER},
+        };
+
+        variable_register_bindings = {};
+        CHECK(process(root->outside, assembly));
+        return {};
+      }
+
+      if (variable_register_bindings.contains(name)) {
+        std::string reg_name = variable_register_bindings[name];
+        register_types[reg_name] = type::UNDEFINED;
+        register_statuses[reg_name] = register_status::COMPILER;
+
+        variable_register_bindings.erase(name);
+        CHECK(process(root->outside, assembly));
+        return {};
+      }
+    }
+  } else if (IS(to_cast)) {
+    if (!variable_register_bindings.contains(x->name)) {
+      return std::unexpected("Unknown variable " + x->name);
+    }
+
+    if (x->new_type == "f") {
+      CHECK(instructions::cast_to_float(variable_register_bindings[x->name],
+                                        assembly));
+      if (current_handler_type == handler_type::NONE)
+        register_types[x->name] = type::FLOAT;
+      else
+        register_types[x->name] = type::DYNAMIC;
+    } else {
+      CHECK(instructions::cast_to_int(variable_register_bindings[x->name],
+                                      assembly));
+      if (current_handler_type == handler_type::NONE)
+        register_types[x->name] = type::INT;
+      else
+        register_types[x->name] = type::DYNAMIC;
+    }
+    CHECK(process(root->outside, assembly));
+  } else if (IS(as_cast)) {
+    if (!variable_register_bindings.contains(x->name)) {
+      return std::unexpected("Unknown variable " + x->name);
+    }
+
+    if (x->new_type == "f") {
+      if (current_handler_type == handler_type::NONE)
+        register_types[x->name] = type::FLOAT;
+      else
+        register_types[x->name] = type::DYNAMIC;
+    } else {
+      if (current_handler_type == handler_type::NONE)
+        register_types[x->name] = type::INT;
+      else
+        register_types[x->name] = type::DYNAMIC;
+    }
+    CHECK(process(root->outside, assembly));
+  } else if (IS(mem_extract)) {
+    if (!variable_register_bindings.contains(x->thing)) {
+      return std::unexpected("Unknown variable " + x->thing);
+    }
+
+    std::string res = TRY(process(root->inside, assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(instructions::extract_from_memory_at_offset(
+        variable_register_bindings[x->thing], res, assembly));
+
+    CHECK(process(root->outside, assembly));
+  } else if (IS(mem_inject)) {
+    if (!variable_register_bindings.contains(x->thing)) {
+      return std::unexpected("Unknown variable " + x->thing);
+    }
+
+    std::string res = TRY(process(root->inside, assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(instructions::inject_from_memory_at_offset(
+        res, variable_register_bindings[x->thing], assembly));
+    CHECK(process(root->outside, assembly));
+  } else {
+    return std::unexpected("Unsupported instruction");
   }
 
-  return std::unexpected("Unsupported language feature");
+  return {};
 }
 
 std::expected<std::vector<std::string>, std::string> run(ast::node *root) {
