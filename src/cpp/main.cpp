@@ -38,11 +38,7 @@ int main(int argc, char **argv) {
   while (source_tokens[source_tokens.size() - 1].type == lex::type::NEWLINE)
     source_tokens.pop_back(); // getting rid of last newlines
 
-  // to test lex:
-  lex::print_tokens(source_tokens);
-  std::cout << '\n';
-
-  ast::ast_node *root = new ast::ast_node{};
+  ast::node *root = new ast::node{};
   int start = 0;
   while (source_tokens[start].type == lex::type::NEWLINE)
     start++;
@@ -65,19 +61,15 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-  ast::print_ast(root, "");
-  // std::cout << '\n';
-  //
-  // std::vector<std::string> assembly;
-  // auto evaluation_result = gen::evaluate(root, assembly);
-  //
-  // if (!evaluation_result) {
-  //   std::cerr << evaluation_result.error() << '\n';
-  //   return EXIT_FAILURE;
-  // }
-  //
-  // for (int i = 0; i < assembly.size(); i++)
-  //   std::cout << assembly[i] << '\n';
+  auto evaluation_result = svm::run(root);
+
+  if (!evaluation_result) {
+    std::cerr << evaluation_result.error() << '\n';
+    return EXIT_FAILURE;
+  }
+
+  for (int i = 0; i < (*evaluation_result).size(); i++)
+    std::cout << (*evaluation_result)[i] << '\n';
 
   return EXIT_SUCCESS;
 }
