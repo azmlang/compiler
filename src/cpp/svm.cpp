@@ -979,6 +979,64 @@ less_equal(std::string one, std::string two,
   return address;
 }
 
+std::expected<void, std::string>
+cast_to_float(std::string reg_name, std::vector<std::string> &assembly) {
+  if (reg_name[0] != 'x') {
+    return std::unexpected("XMM registers are the only legal registers in this "
+                           "language that can be cast");
+  }
+
+  assembly.push_back("vcvtdq2ps " + reg_name + ", " + reg_name);
+
+  return {};
+}
+
+std::expected<void, std::string>
+cast_to_int(std::string reg_name, std::vector<std::string> &assembly) {
+  if (reg_name[0] != 'x') {
+    return std::unexpected("XMM registers are the only legal registers in this "
+                           "language that can be cast");
+  }
+
+  assembly.push_back("vcvttps2dq " + reg_name + ", " + reg_name);
+
+  return {};
+}
+
+std::expected<void, std::string>
+extract_from_memory_at_offset(std::string one, std::string two,
+                              std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, true));
+  arg two_arg = TRY(create_argument(two, false));
+
+  assembly.push_back("mov " + one_arg.value + ", _azm_memory");
+  assembly.push_back("sub " + one_arg.value + ", " + two_arg.value);
+  assembly.push_back("mov " + one_arg.value + ", [" + one_arg.value + "]");
+
+  return {};
+}
+
+std::expected<void, std::string>
+inject_into_memory_at_offset(std::string one, std::string two,
+                             std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, true));
+  arg two_arg = TRY(create_argument(two, false));
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  assembly.push_back("mov " + op1 + ", _azm_memory");
+  assembly.push_back("sub " + op1 + ", " + two_arg.value);
+  assembly.push_back("mov [" + op1 + "], " + one_arg.value);
+
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+
+  return {};
+}
+
 } // namespace instructions
 
 ast::literal_value convert_dot_to_constant(ast::node *root) {
@@ -1544,7 +1602,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     }
 
     std::string res = TRY(process(root->inside, assembly));
-    CHECK(instructions::inject_from_memory_at_offset(
+    CHECK(instructions::inject_into_memory_at_offset(
         res, variable_register_bindings[x->thing], assembly));
     CHECK(instructions::clear_stack(assembly));
     stack = {};
