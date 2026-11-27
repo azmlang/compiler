@@ -20,7 +20,6 @@ std::unordered_set<std::string> xmm_registers = {
 
 enum class htype { XMM, GEN, LIT, MEM };
 enum class type { UNDEFINED, INT, FLOAT, DYNAMIC };
-enum class register_status { COMPILER, UNINITIALIZED, USER, BORROWED };
 
 std::unordered_map<std::string, type> register_types = {
     {"eax", type::UNDEFINED},  {"ebx", type::UNDEFINED},
@@ -30,23 +29,6 @@ std::unordered_map<std::string, type> register_types = {
     {"xmm2", type::UNDEFINED}, {"xmm3", type::UNDEFINED},
     {"xmm4", type::UNDEFINED}, {"xmm5", type::UNDEFINED},
     {"xmm6", type::UNDEFINED}, {"xmm7", type::UNDEFINED},
-};
-
-std::unordered_map<std::string, register_status> register_statuses = {
-    {"eax", register_status::UNINITIALIZED},
-    {"ebx", register_status::UNINITIALIZED},
-    {"ecx", register_status::UNINITIALIZED},
-    {"edx", register_status::UNINITIALIZED},
-    {"edi", register_status::UNINITIALIZED},
-    {"esi", register_status::UNINITIALIZED},
-    {"xmm0", register_status::UNINITIALIZED},
-    {"xmm1", register_status::UNINITIALIZED},
-    {"xmm2", register_status::UNINITIALIZED},
-    {"xmm3", register_status::UNINITIALIZED},
-    {"xmm4", register_status::UNINITIALIZED},
-    {"xmm5", register_status::UNINITIALIZED},
-    {"xmm6", register_status::UNINITIALIZED},
-    {"xmm7", register_status::UNINITIALIZED},
 };
 
 enum class handler_type { IF, WHILE, NONE };
@@ -501,6 +483,78 @@ create_point(std::string point_string, std::vector<std::string> &assembly) {
   return {};
 }
 
+std::expected<std::string, std::string>
+negative(std::string one, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = arg{"-1", htype::LIT, one_arg.type};
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+
+  if (one_arg.type == type::FLOAT) {
+    std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+    CHECK(move(op1, one_arg.value, assembly));
+
+    std::string op2 =
+        get_next_xmm_register({one_arg.value, two_arg.value, op1});
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::FLOAT;
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("vmulss " + op1 + ", " + op1 + ", " + op2);
+
+    assembly.push_back("push 0");
+    assembly.push_back("vmovd [esp], " + op1);
+    stack.push_back(type::FLOAT);
+
+    assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                       ", 0b11100001");
+
+    assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                       ", 0b11100001");
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+
+  } else if (one_arg.type == type::INT) {
+    assembly.push_back("push 0");
+    stack.push_back(type::INT);
+
+    std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+    assembly.push_back("push " + op1);
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::INT;
+
+    CHECK(move(op1, one_arg.value, assembly));
+    std::string op2 =
+        get_next_general_register({one_arg.value, two_arg.value, op1});
+    assembly.push_back("push " + op2);
+    type op2_original_type = register_types[op2];
+    register_types[op2] = type::INT;
+    CHECK(move(op2, two_arg.value, assembly));
+
+    assembly.push_back("imul " + op1 + ", " + op2);
+    assembly.push_back("mov " + address + ", " + op1);
+
+    assembly.push_back("pop " + op2);
+    assembly.push_back("pop " + op1);
+    register_types[op1] = op1_original_type;
+    register_types[op2] = op2_original_type;
+  }
+
+  return address;
+}
+
 std::expected<void, std::string>
 unconditional_jump(std::string point_string,
                    std::vector<std::string> &assembly) {
@@ -516,6 +570,413 @@ jump_equals(std::string point_string, std::string o1, std::string o2,
   assembly.push_back("je " + point_string);
 
   return {};
+}
+
+std::expected<std::string, std::string>
+and_op(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", 0");
+  assembly.push_back("je " + test);
+  assembly.push_back("cmp " + op2 + ", 0");
+  assembly.push_back("je " + test);
+
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+or_op(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", 0");
+  assembly.push_back("jne " + test);
+  assembly.push_back("cmp " + op2 + ", 0");
+  assembly.push_back("jne " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+not_op(std::string one, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", 0");
+  assembly.push_back("je " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+greater_than(std::string one, std::string two,
+             std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("jg " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+less_than(std::string one, std::string two,
+          std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("jl " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+equal(std::string one, std::string two, std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("je " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+std::expected<std::string, std::string>
+not_equal(std::string one, std::string two,
+          std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("jne " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+
+std::expected<std::string, std::string>
+greater_equal(std::string one, std::string two,
+              std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("jge " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
+}
+std::expected<std::string, std::string>
+less_equal(std::string one, std::string two,
+           std::vector<std::string> &assembly) {
+  arg one_arg = TRY(create_argument(one, false));
+  arg two_arg = TRY(create_argument(two, false));
+
+  if (one_arg.type != two_arg.type) {
+    return std::unexpected("Type mismatch");
+  }
+
+  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  assembly.push_back("push 0");
+  stack.push_back(type::INT);
+
+  std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
+  assembly.push_back("push " + op1);
+  type op1_original_type = register_types[op1];
+  register_types[op1] = type::INT;
+
+  CHECK(move(op1, one_arg.value, assembly));
+  std::string op2 =
+      get_next_general_register({one_arg.value, two_arg.value, op1});
+  assembly.push_back("push " + op2);
+  type op2_original_type = register_types[op2];
+  register_types[op2] = type::INT;
+  CHECK(move(op2, two_arg.value, assembly));
+
+  std::string test = unique_point();
+  std::string skip = unique_point();
+  assembly.push_back("cmp " + op1 + ", " + op2);
+  assembly.push_back("jle " + test);
+
+  assembly.push_back("mov " + address + ", 0");
+  CHECK(unconditional_jump(skip, assembly));
+
+  CHECK(create_point(test, assembly));
+  assembly.push_back("mov " + address + ", 1");
+  CHECK(create_point(skip, assembly));
+
+  assembly.push_back("pop " + op2);
+  assembly.push_back("pop " + op1);
+  register_types[op1] = op1_original_type;
+  register_types[op2] = op2_original_type;
+
+  return address;
 }
 
 } // namespace instructions
@@ -640,7 +1101,6 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     std::string value = TRY(process(root->inside, assembly));
 
-    register_statuses[x->register_name] = register_status::USER;
     variable_register_bindings[x->name] = x->register_name;
 
     if (value != x->register_name) {
@@ -848,12 +1308,12 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     CHECK(instructions::create_point(evaluate_point, assembly));
     std::string condition =
         TRY(process(root->inside, assembly)); // bool evaluation
-    CHECK(instructions::clear_stack(assembly));
-    stack = {};
 
     CHECK(instructions::jump_equals(skip_point, condition, "0",
                                     assembly)); // if its false, go skip it
-    CHECK(process(root->outside, assembly));    // conditional jump into this
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
+    CHECK(process(root->outside, assembly)); // conditional jump into this
 
     CHECK(instructions::unconditional_jump(evaluate_point, assembly));
     CHECK(instructions::create_point(skip_point, assembly));
@@ -872,12 +1332,12 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     std::string condition =
         TRY(process(root->inside, assembly)); // bool evaluation
-    CHECK(instructions::clear_stack(assembly));
-    stack = {};
 
     CHECK(instructions::jump_equals(else_point, condition, "0",
                                     assembly)); // if its false, go skip it
 
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
     CHECK(process(root->outside, assembly)); // conditional jump into this
     CHECK(instructions::unconditional_jump(skip_point, assembly));
 
@@ -892,12 +1352,12 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     std::string condition =
         TRY(process(root->inside, assembly)); // bool evaluation
-    CHECK(instructions::clear_stack(assembly));
-    stack = {};
 
     CHECK(instructions::jump_equals(skip_point, condition, "0",
                                     assembly)); // if its false, go skip it
 
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
     CHECK(process(root->outside, assembly)); // conditional jump into this
 
     CHECK(instructions::create_point(skip_point, assembly));
@@ -964,10 +1424,6 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     std::string first = TRY(process(root->inside, assembly));
 
     return TRY(instructions::negative(first, assembly));
-  } else if (IS(positive)) {
-    std::string first = TRY(process(root->inside, assembly));
-
-    return TRY(instructions::positive(first, assembly));
   } else if (IS(not_op)) {
     std::string first = TRY(process(root->inside, assembly));
 
@@ -1018,23 +1474,6 @@ process(ast::node *root, std::vector<std::string> &assembly) {
             {"xmm6", type::UNDEFINED}, {"xmm7", type::UNDEFINED},
         };
 
-        register_statuses = {
-            {"eax", register_status::COMPILER},
-            {"ebx", register_status::COMPILER},
-            {"ecx", register_status::COMPILER},
-            {"edx", register_status::COMPILER},
-            {"edi", register_status::COMPILER},
-            {"esi", register_status::COMPILER},
-            {"xmm0", register_status::COMPILER},
-            {"xmm1", register_status::COMPILER},
-            {"xmm2", register_status::COMPILER},
-            {"xmm3", register_status::COMPILER},
-            {"xmm4", register_status::COMPILER},
-            {"xmm5", register_status::COMPILER},
-            {"xmm6", register_status::COMPILER},
-            {"xmm7", register_status::COMPILER},
-        };
-
         variable_register_bindings = {};
         CHECK(process(root->outside, assembly));
         return {};
@@ -1043,7 +1482,6 @@ process(ast::node *root, std::vector<std::string> &assembly) {
       if (variable_register_bindings.contains(name)) {
         std::string reg_name = variable_register_bindings[name];
         register_types[reg_name] = type::UNDEFINED;
-        register_statuses[reg_name] = register_status::COMPILER;
 
         variable_register_bindings.erase(name);
         CHECK(process(root->outside, assembly));
@@ -1094,10 +1532,10 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     }
 
     std::string res = TRY(process(root->inside, assembly));
-    CHECK(instructions::clear_stack(assembly));
-    stack = {};
     CHECK(instructions::extract_from_memory_at_offset(
         variable_register_bindings[x->thing], res, assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
 
     CHECK(process(root->outside, assembly));
   } else if (IS(mem_inject)) {
@@ -1106,10 +1544,10 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     }
 
     std::string res = TRY(process(root->inside, assembly));
-    CHECK(instructions::clear_stack(assembly));
-    stack = {};
     CHECK(instructions::inject_from_memory_at_offset(
         res, variable_register_bindings[x->thing], assembly));
+    CHECK(instructions::clear_stack(assembly));
+    stack = {};
     CHECK(process(root->outside, assembly));
   } else {
     return std::unexpected("Unsupported instruction");
