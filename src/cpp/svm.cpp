@@ -197,6 +197,7 @@ std::expected<void, std::string> move(std::string one, std::string two,
       type op1_original_type = register_types[op1];
       register_types[op1] = type::INT;
 
+      // because xmm0, xmm1, ... 3rd index is where its at
       assembly.push_back("mov " + op1 + ", [register_types + " +
                          two_arg.value[3] + "]");
       assembly.push_back("cmp " + op1 + ", 1"); // 1 means int

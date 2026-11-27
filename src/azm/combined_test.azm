@@ -3,17 +3,6 @@ _external math {
 
   const pi = 3.14
   const euler = 2.72
-
-  fn circle_area (r: f/i) -> result: f/i {
-    if: r <= 0 {
-      result = 0
-      return
-    }
-
-    result = r
-    result *= r
-    result *= pi
-  }
 }
 
 _external vehicles {
@@ -47,11 +36,7 @@ fn main {
 
   x ~ basic_test_two.add_secret_number
 
-  y ~ math.circle_area(x)
   y += 56 * 3 - (188 + 9)
-
-  y *= math.pi
-  y *= math.euler
 
   z :: ecx = vehicles.vehicles_list.boat
   z ~ vehicles.get_id(z)
