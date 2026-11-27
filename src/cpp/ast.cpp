@@ -1216,6 +1216,7 @@ analyze_asm(std::vector<lex::token> &source_tokens, int &start, int end,
 
   while (start < end && source_tokens[start].type != lex::type::NEWLINE) {
     temp.code.push_back(source_tokens[start]);
+    start++;
   }
 
   new_end = start;

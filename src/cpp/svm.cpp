@@ -37,6 +37,7 @@ handler_type current_handler_type = handler_type::NONE;
 std::string break_point;
 std::string continue_point;
 std::string return_point;
+ast::node *program_root = nullptr;
 int point_number = 0;
 // yeah. i call labels points because it sounds cooler
 // sue me
@@ -171,7 +172,7 @@ std::expected<void, std::string> move(std::string one, std::string two,
       register_types[op1] = type::INT;
 
       std::string op2 =
-          get_next_general_register({one_arg.value, two_arg.value});
+          get_next_general_register({one_arg.value, two_arg.value, op1});
       assembly.push_back("push " + op2);
       type op2_original_type = register_types[op2];
       register_types[op2] = type::INT;
@@ -183,10 +184,10 @@ std::expected<void, std::string> move(std::string one, std::string two,
       assembly.push_back("cmp " + op1 + ", " + op2);
       assembly.push_back("jne crash");
 
-      assembly.push_back("pop " + op1);
-      register_types[op1] = op1_original_type;
       assembly.push_back("pop " + op2);
       register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
     }
   } else if (two_arg.type == type::DYNAMIC) {
     if (one_arg.type == type::INT) {
@@ -197,7 +198,7 @@ std::expected<void, std::string> move(std::string one, std::string two,
       register_types[op1] = type::INT;
 
       assembly.push_back("mov " + op1 + ", [register_types + " +
-                         one_arg.value[3] + "]");
+                         two_arg.value[3] + "]");
       assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
       assembly.push_back("jne crash");
 
@@ -211,7 +212,7 @@ std::expected<void, std::string> move(std::string one, std::string two,
       register_types[op1] = type::INT;
 
       assembly.push_back("mov " + op1 + ", [register_types + " +
-                         one_arg.value[3] + "]");
+                         two_arg.value[3] + "]");
       assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
       assembly.push_back("jne crash");
 
@@ -272,6 +273,8 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
+
   if (one_arg.type == type::DYNAMIC) {
     if (two_arg.type == type::INT) {
       std::string op1 =
@@ -309,7 +312,7 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
       register_types[op1] = type::INT;
 
       std::string op2 =
-          get_next_general_register({one_arg.value, two_arg.value});
+          get_next_general_register({one_arg.value, two_arg.value, op1});
       assembly.push_back("push " + op2);
       type op2_original_type = register_types[op2];
       register_types[op2] = type::INT;
@@ -321,20 +324,74 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
       assembly.push_back("cmp " + op1 + ", " + op2);
       assembly.push_back("jne crash");
       assembly.push_back("cmp " + op1 + ", 1");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
       std::string float_part = unique_point();
       std::string skip_float_part = unique_point();
       assembly.push_back("jne " + float_part);
       // int part
+      {
+        assembly.push_back("push 0");
 
+        std::string op1 =
+            get_next_general_register({one_arg.value, two_arg.value});
+        assembly.push_back("push " + op1);
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::INT;
+
+        CHECK(move(op1, one_arg.value, assembly));
+        std::string op2 =
+            get_next_general_register({one_arg.value, two_arg.value, op1});
+        assembly.push_back("push " + op2);
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::INT;
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("add " + op1 + ", " + op2);
+        assembly.push_back("mov " + address + ", " + op1);
+
+        assembly.push_back("pop " + op2);
+        assembly.push_back("pop " + op1);
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
       assembly.push_back("jmp " + skip_float_part);
       assembly.push_back(float_part + ":");
       // float part
-      assembly.push_back(skip_float_part + ":");
+      {
+        std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::FLOAT;
 
-      assembly.push_back("pop " + op1);
-      register_types[op1] = op1_original_type;
-      assembly.push_back("pop " + op2);
-      register_types[op2] = op2_original_type;
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+        CHECK(move(op1, one_arg.value, assembly));
+
+        std::string op2 =
+            get_next_xmm_register({one_arg.value, two_arg.value, op1});
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("vaddss " + op1 + ", " + op1 + ", " + op2);
+
+        assembly.push_back("push 0");
+        assembly.push_back("vmovd [esp], " + op1);
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back(skip_float_part + ":");
     }
   } else if (two_arg.type == type::DYNAMIC) {
     if (one_arg.type == type::INT) {
@@ -345,7 +402,7 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
       register_types[op1] = type::INT;
 
       assembly.push_back("mov " + op1 + ", [register_types + " +
-                         one_arg.value[3] + "]");
+                         two_arg.value[3] + "]");
       assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
       assembly.push_back("jne crash");
 
@@ -359,7 +416,7 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
       register_types[op1] = type::INT;
 
       assembly.push_back("mov " + op1 + ", [register_types + " +
-                         one_arg.value[3] + "]");
+                         two_arg.value[3] + "]");
       assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
       assembly.push_back("jne crash");
 
@@ -371,9 +428,9 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
-
-  if (one_arg.type == type::FLOAT) {
+  if (one_arg.type == type::DYNAMIC && two_arg.type == type::DYNAMIC) {
+    stack.push_back(type::DYNAMIC);
+  } else if (one_arg.type == type::FLOAT || two_arg.type == type::FLOAT) {
     std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
     type op1_original_type = register_types[op1];
     register_types[op1] = type::FLOAT;
@@ -405,7 +462,7 @@ add(std::string one, std::string two, std::vector<std::string> &assembly) {
     register_types[op1] = op1_original_type;
     register_types[op2] = op2_original_type;
 
-  } else if (one_arg.type == type::INT) {
+  } else if (one_arg.type == type::INT || two_arg.type == type::INT) {
     assembly.push_back("push 0");
     stack.push_back(type::INT);
 
@@ -439,13 +496,164 @@ subtract(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
+
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("cmp " + op1 + ", 1");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+      std::string float_part = unique_point();
+      std::string skip_float_part = unique_point();
+      assembly.push_back("jne " + float_part);
+      // int part
+      {
+        assembly.push_back("push 0");
+
+        std::string op1 =
+            get_next_general_register({one_arg.value, two_arg.value});
+        assembly.push_back("push " + op1);
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::INT;
+
+        CHECK(move(op1, one_arg.value, assembly));
+        std::string op2 =
+            get_next_general_register({one_arg.value, two_arg.value, op1});
+        assembly.push_back("push " + op2);
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::INT;
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("sub " + op1 + ", " + op2);
+        assembly.push_back("mov " + address + ", " + op1);
+
+        assembly.push_back("pop " + op2);
+        assembly.push_back("pop " + op1);
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back("jmp " + skip_float_part);
+      assembly.push_back(float_part + ":");
+      // float part
+      {
+        std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+        CHECK(move(op1, one_arg.value, assembly));
+
+        std::string op2 =
+            get_next_xmm_register({one_arg.value, two_arg.value, op1});
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("vsubss " + op1 + ", " + op1 + ", " + op2);
+
+        assembly.push_back("push 0");
+        assembly.push_back("vmovd [esp], " + op1);
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back(skip_float_part + ":");
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
-
-  if (one_arg.type == type::FLOAT) {
+  if (one_arg.type == type::DYNAMIC && two_arg.type == type::DYNAMIC) {
+    stack.push_back(type::DYNAMIC);
+  } else if (one_arg.type == type::FLOAT || two_arg.type == type::FLOAT) {
     std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
     type op1_original_type = register_types[op1];
     register_types[op1] = type::FLOAT;
@@ -477,7 +685,7 @@ subtract(std::string one, std::string two, std::vector<std::string> &assembly) {
     register_types[op1] = op1_original_type;
     register_types[op2] = op2_original_type;
 
-  } else if (one_arg.type == type::INT) {
+  } else if (one_arg.type == type::INT || two_arg.type == type::INT) {
     assembly.push_back("push 0");
     stack.push_back(type::INT);
 
@@ -511,13 +719,164 @@ multiply(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
+
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("cmp " + op1 + ", 1");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+      std::string float_part = unique_point();
+      std::string skip_float_part = unique_point();
+      assembly.push_back("jne " + float_part);
+      // int part
+      {
+        assembly.push_back("push 0");
+
+        std::string op1 =
+            get_next_general_register({one_arg.value, two_arg.value});
+        assembly.push_back("push " + op1);
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::INT;
+
+        CHECK(move(op1, one_arg.value, assembly));
+        std::string op2 =
+            get_next_general_register({one_arg.value, two_arg.value, op1});
+        assembly.push_back("push " + op2);
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::INT;
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("imul " + op1 + ", " + op2);
+        assembly.push_back("mov " + address + ", " + op1);
+
+        assembly.push_back("pop " + op2);
+        assembly.push_back("pop " + op1);
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back("jmp " + skip_float_part);
+      assembly.push_back(float_part + ":");
+      // float part
+      {
+        std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+        CHECK(move(op1, one_arg.value, assembly));
+
+        std::string op2 =
+            get_next_xmm_register({one_arg.value, two_arg.value, op1});
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("vmulss " + op1 + ", " + op1 + ", " + op2);
+
+        assembly.push_back("push 0");
+        assembly.push_back("vmovd [esp], " + op1);
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back(skip_float_part + ":");
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
-
-  if (one_arg.type == type::FLOAT) {
+  if (one_arg.type == type::DYNAMIC && two_arg.type == type::DYNAMIC) {
+    stack.push_back(type::DYNAMIC);
+  } else if (one_arg.type == type::FLOAT || two_arg.type == type::FLOAT) {
     std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
     type op1_original_type = register_types[op1];
     register_types[op1] = type::FLOAT;
@@ -549,7 +908,7 @@ multiply(std::string one, std::string two, std::vector<std::string> &assembly) {
     register_types[op1] = op1_original_type;
     register_types[op2] = op2_original_type;
 
-  } else if (one_arg.type == type::INT) {
+  } else if (one_arg.type == type::INT || two_arg.type == type::INT) {
     assembly.push_back("push 0");
     stack.push_back(type::INT);
 
@@ -583,13 +942,147 @@ divide(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if ((one_arg.type == type::DYNAMIC && two_arg.type == type::INT) ||
+      (two_arg.type == type::DYNAMIC && one_arg.type == type::INT)) {
+    return std::unexpected("INTEGER DIVISION IS NOT SUPPORTED");
+  }
+
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
+
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("cmp " + op1 + ", 1");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+      std::string float_part = unique_point();
+      std::string skip_float_part = unique_point();
+      assembly.push_back("jne " + float_part);
+      // int part
+      {
+        assembly.push_back("jmp crash");
+      }
+      assembly.push_back("jmp " + skip_float_part);
+      assembly.push_back(float_part + ":");
+      // float part
+      {
+        std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+        type op1_original_type = register_types[op1];
+        register_types[op1] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+        CHECK(move(op1, one_arg.value, assembly));
+
+        std::string op2 =
+            get_next_xmm_register({one_arg.value, two_arg.value, op1});
+        type op2_original_type = register_types[op2];
+        register_types[op2] = type::FLOAT;
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        CHECK(move(op2, two_arg.value, assembly));
+
+        assembly.push_back("vdivss " + op1 + ", " + op1 + ", " + op2);
+
+        assembly.push_back("push 0");
+        assembly.push_back("vmovd [esp], " + op1);
+
+        assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                           ", 0b11100001");
+
+        assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                           ", 0b11100001");
+        register_types[op1] = op1_original_type;
+        register_types[op2] = op2_original_type;
+      }
+      assembly.push_back(skip_float_part + ":");
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
-
-  if (one_arg.type == type::FLOAT) {
+  if (one_arg.type == type::DYNAMIC && two_arg.type == type::DYNAMIC) {
+    stack.push_back(type::FLOAT);
+  } else if (one_arg.type == type::FLOAT || two_arg.type == type::FLOAT) {
     std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
     type op1_original_type = register_types[op1];
     register_types[op1] = type::FLOAT;
@@ -637,7 +1130,7 @@ mod(std::string one, std::string two, std::vector<std::string> &assembly) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
 
   if (one_arg.type == type::FLOAT) {
     return std::unexpected("FLOAT MOD IS NOT SUPPORTED");
@@ -668,13 +1161,86 @@ negative(std::string one, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = arg{"-1", htype::LIT, one_arg.type};
 
-  if (one_arg.type != two_arg.type) {
-    return std::unexpected("Type mismatch");
-  }
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  if (one_arg.type == type::DYNAMIC) {
+    std::string op1 = get_next_general_register({one_arg.value});
+    assembly.push_back("push " + op1);
+    type op1_original_type = register_types[op1];
+    register_types[op1] = type::INT;
 
-  if (one_arg.type == type::FLOAT) {
+    assembly.push_back("mov " + op1 + ", [register_types + " +
+                       one_arg.value[3] + "]");
+    assembly.push_back("cmp " + op1 + ", 1");
+    assembly.push_back("pop " + op1);
+    register_types[op1] = op1_original_type;
+
+    std::string float_part = unique_point();
+    std::string skip_float_part = unique_point();
+    assembly.push_back("jne " + float_part);
+    // int part
+    {
+      assembly.push_back("push 0");
+
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      CHECK(move(op1, one_arg.value, assembly));
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+      CHECK(move(op2, two_arg.value, assembly));
+
+      assembly.push_back("imul " + op1 + ", " + op2);
+      assembly.push_back("mov " + address + ", " + op1);
+
+      assembly.push_back("pop " + op2);
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+      register_types[op2] = op2_original_type;
+    }
+    assembly.push_back("jmp " + skip_float_part);
+    assembly.push_back(float_part + ":");
+    // float part
+    {
+      std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::FLOAT;
+
+      assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                         ", 0b11100001");
+      CHECK(move(op1, one_arg.value, assembly));
+
+      std::string op2 =
+          get_next_xmm_register({one_arg.value, two_arg.value, op1});
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::FLOAT;
+
+      assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                         ", 0b11100001");
+      CHECK(move(op2, "-1.0", assembly));
+
+      assembly.push_back("vmulss " + op1 + ", " + op1 + ", " + op2);
+
+      assembly.push_back("push 0");
+      assembly.push_back("vmovd [esp], " + op1);
+
+      assembly.push_back("vshufps " + op1 + ", " + op1 + ", " + op1 +
+                         ", 0b11100001");
+
+      assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
+                         ", 0b11100001");
+      register_types[op1] = op1_original_type;
+      register_types[op2] = op2_original_type;
+    }
+    assembly.push_back(skip_float_part + ":");
+    stack.push_back(type::DYNAMIC);
+  } else if (one_arg.type == type::FLOAT) {
     std::string op1 = get_next_xmm_register({one_arg.value, two_arg.value});
     type op1_original_type = register_types[op1];
     register_types[op1] = type::FLOAT;
@@ -690,7 +1256,7 @@ negative(std::string one, std::vector<std::string> &assembly) {
 
     assembly.push_back("vshufps " + op2 + ", " + op2 + ", " + op2 +
                        ", 0b11100001");
-    CHECK(move(op2, two_arg.value, assembly));
+    CHECK(move(op2, "-1.0", assembly));
 
     assembly.push_back("vmulss " + op1 + ", " + op1 + ", " + op2);
 
@@ -757,26 +1323,31 @@ and_op(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
-    return std::unexpected("Type mismatch");
-  }
-
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -805,26 +1376,119 @@ or_op(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -852,16 +1516,20 @@ std::expected<std::string, std::string>
 not_op(std::string one, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string test = unique_point();
   std::string skip = unique_point();
   assembly.push_back("cmp " + op1 + ", 0");
@@ -886,26 +1554,119 @@ greater_than(std::string one, std::string two,
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -933,26 +1694,119 @@ less_than(std::string one, std::string two,
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -979,26 +1833,119 @@ equal(std::string one, std::string two, std::vector<std::string> &assembly) {
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -1025,26 +1972,119 @@ not_equal(std::string one, std::string two,
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -1072,26 +2112,119 @@ greater_equal(std::string one, std::string two,
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -1118,26 +2251,119 @@ less_equal(std::string one, std::string two,
   arg one_arg = TRY(create_argument(one, false));
   arg two_arg = TRY(create_argument(two, false));
 
-  if (one_arg.type != two_arg.type) {
+  if (one_arg.type == type::DYNAMIC) {
+    if (two_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (two_arg.type == type::DYNAMIC) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      std::string op2 =
+          get_next_general_register({one_arg.value, two_arg.value, op1});
+      assembly.push_back("push " + op2);
+      type op2_original_type = register_types[op2];
+      register_types[op2] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         one_arg.value[3] + "]");
+      assembly.push_back("mov " + op2 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", " + op2);
+      assembly.push_back("jne crash");
+      assembly.push_back("pop " + op2);
+      register_types[op2] = op2_original_type;
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+  } else if (two_arg.type == type::DYNAMIC) {
+    if (one_arg.type == type::INT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 1"); // 1 means int
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    } else if (one_arg.type == type::FLOAT) {
+      std::string op1 =
+          get_next_general_register({one_arg.value, two_arg.value});
+      assembly.push_back("push " + op1);
+      type op1_original_type = register_types[op1];
+      register_types[op1] = type::INT;
+
+      assembly.push_back("mov " + op1 + ", [register_types + " +
+                         two_arg.value[3] + "]");
+      assembly.push_back("cmp " + op1 + ", 2"); // 2 means float
+      assembly.push_back("jne crash");
+
+      assembly.push_back("pop " + op1);
+      register_types[op1] = op1_original_type;
+    }
+
+  } else if (one_arg.type != two_arg.type) {
     return std::unexpected("Type mismatch");
   }
 
-  std::string address = "[ebp-" + std::to_string(stack.size() * 4) + "]";
+  std::string address = "[ebp-" + std::to_string((stack.size() + 1) * 4) + "]";
   assembly.push_back("push 0");
   stack.push_back(type::INT);
 
   std::string op1 = get_next_general_register({one_arg.value, two_arg.value});
   assembly.push_back("push " + op1);
   type op1_original_type = register_types[op1];
-  register_types[op1] = type::INT;
-
-  CHECK(move(op1, one_arg.value, assembly));
+  register_types[op1] = (one_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::INT;
+  auto _mv1 = move(op1, one_arg.value, assembly);
+  if (one_arg.type == type::DYNAMIC)
+    register_types[one_arg.value] = type::DYNAMIC;
+  CHECK(_mv1);
   std::string op2 =
       get_next_general_register({one_arg.value, two_arg.value, op1});
   assembly.push_back("push " + op2);
   type op2_original_type = register_types[op2];
-  register_types[op2] = type::INT;
-  CHECK(move(op2, two_arg.value, assembly));
+  register_types[op2] = (two_arg.type == type::FLOAT) ? type::FLOAT : type::INT;
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::INT;
+  auto _mv2 = move(op2, two_arg.value, assembly);
+  if (two_arg.type == type::DYNAMIC)
+    register_types[two_arg.value] = type::DYNAMIC;
+  CHECK(_mv2);
 
   std::string test = unique_point();
   std::string skip = unique_point();
@@ -1245,24 +2471,23 @@ inject_into_memory_at_offset(std::string one, std::string two,
 
 } // namespace instructions
 
+std::string get_dot_name(ast::node *n) {
+  if (std::holds_alternative<ast::variable>(n->info))
+    return std::get<ast::variable>(n->info).name;
+  if (std::holds_alternative<ast::dot>(n->info))
+    return get_dot_name(n->inside) + "." + get_dot_name(n->outside);
+  return "";
+}
+
 ast::literal_value convert_dot_to_constant(ast::node *root) {
-  std::string constant_name = std::get<ast::variable>(root->inside->info).name;
-
-  if (std::holds_alternative<ast::dot>(root->outside->info)) {
-    constant_name +=
-        "." + std::get<ast::variable>(root->outside->inside->info).name;
-    if (std::holds_alternative<ast::variable>(root->outside->outside->info))
-      constant_name +=
-          "." + std::get<ast::variable>(root->outside->outside->info).name;
-  } else {
-    constant_name += "." + std::get<ast::variable>(root->outside->info).name;
-  }
-
-  return constants[constant_name];
+  return constants[get_dot_name(root)];
 }
 
 std::expected<void, std::string> fill_constants(ast::node *root,
-                                                std::string &prefix) {
+                                                std::string prefix) {
+  if (!root)
+    return {};
+
   if (std::holds_alternative<ast::enum_definition>(root->info)) {
     ast::enum_definition e = std::get<ast::enum_definition>(root->info);
     for (int i = 0; i < e.members.size(); i++) {
@@ -1298,7 +2523,7 @@ std::expected<void, std::string> fill_constants(ast::node *root,
 
 std::expected<ast::node *, std::string>
 locate_function(ast::node *root, std::string &name,
-                std::string &namespace_name) {
+                std::string namespace_name) {
   if (std::holds_alternative<ast::none>(root->info)) {
     return std::unexpected("Couldn't find function " + name);
   }
@@ -1346,21 +2571,47 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     // figure out type
     ast::node *current = root->inside;
-    while (!std::holds_alternative<ast::literal_value>(current->info)) {
+    while (current &&
+           !std::holds_alternative<ast::literal_value>(current->info) &&
+           !std::holds_alternative<ast::dot>(current->info) &&
+           !std::holds_alternative<ast::variable>(current->info)) {
       current = current->inside;
     }
 
-    switch (std::get<ast::literal_value>(current->info).type) {
-    case lex::type::INT:
-      register_types[x->register_name] = type::INT;
-      break;
+    if (current && std::holds_alternative<ast::dot>(current->info)) {
+      switch (convert_dot_to_constant(current).type) {
+      case lex::type::INT:
+        register_types[x->register_name] = type::INT;
+        break;
+      case lex::type::FLOAT:
+        register_types[x->register_name] = type::FLOAT;
+        break;
+      default:
+        break;
+      }
+    } else if (current &&
+               std::holds_alternative<ast::variable>(current->info)) {
+      std::string vname = std::get<ast::variable>(current->info).name;
+      if (variable_register_bindings.contains(vname)) {
+        register_types[x->register_name] =
+            register_types[variable_register_bindings[vname]];
+      } else if (constants.contains(vname)) {
+        register_types[x->register_name] =
+            constants[vname].type == lex::type::FLOAT ? type::FLOAT : type::INT;
+      }
+    } else if (current) {
+      switch (std::get<ast::literal_value>(current->info).type) {
+      case lex::type::INT:
+        register_types[x->register_name] = type::INT;
+        break;
 
-    case lex::type::FLOAT:
-      register_types[x->register_name] = type::FLOAT;
-      break;
+      case lex::type::FLOAT:
+        register_types[x->register_name] = type::FLOAT;
+        break;
 
-    default:
-      break;
+      default:
+        break;
+      }
     }
 
     std::string value = TRY(process(root->inside, assembly));
@@ -1387,6 +2638,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     }
 
     assembly.push_back(instruction);
+    CHECK(process(root->outside, assembly));
   } else if (IS(function_call)) {
     std::string fn_name = x->name[0];
     std::string ns_name = "";
@@ -1396,7 +2648,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
       ns_name = x->name[0];
     }
 
-    ast::node *location = TRY(locate_function(root, fn_name, ns_name));
+    ast::node *location = TRY(locate_function(program_root, fn_name, ns_name));
     auto def = std::get_if<ast::function_definition>(&(location->info));
     auto call = x;
 
@@ -1446,7 +2698,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
     variable_register_bindings[def->result.name] = saved_vrb[call->result];
 
     if (call->paren_params.size() != def->paren_params.size() ||
-        call->brack_params.size() != def->paren_params.size())
+        call->brack_params.size() != def->brack_params.size())
       return std::unexpected("Not enough parameters in function call");
 
     for (int i = 0; i < call->paren_params.size(); i++) {
@@ -1532,8 +2784,10 @@ process(ast::node *root, std::vector<std::string> &assembly) {
   } else if (IS(div_assign)) {
     std::string value = TRY(process(root->inside, assembly));
 
-    CHECK(instructions::divide(variable_register_bindings[x->name], value,
-                               assembly));
+    value = TRY(instructions::divide(variable_register_bindings[x->name], value,
+                                     assembly));
+    CHECK(instructions::move(variable_register_bindings[x->name], value,
+                             assembly));
     CHECK(instructions::clear_stack(assembly));
     stack = {};
     CHECK(process(root->outside, assembly));
@@ -1761,16 +3015,16 @@ process(ast::node *root, std::vector<std::string> &assembly) {
       CHECK(instructions::cast_to_float(variable_register_bindings[x->name],
                                         assembly));
       if (current_handler_type == handler_type::NONE)
-        register_types[x->name] = type::FLOAT;
+        register_types[variable_register_bindings[x->name]] = type::FLOAT;
       else
-        register_types[x->name] = type::DYNAMIC;
+        register_types[variable_register_bindings[x->name]] = type::DYNAMIC;
     } else {
       CHECK(instructions::cast_to_int(variable_register_bindings[x->name],
                                       assembly));
       if (current_handler_type == handler_type::NONE)
-        register_types[x->name] = type::INT;
+        register_types[variable_register_bindings[x->name]] = type::INT;
       else
-        register_types[x->name] = type::DYNAMIC;
+        register_types[variable_register_bindings[x->name]] = type::DYNAMIC;
     }
     CHECK(process(root->outside, assembly));
   } else if (IS(as_cast)) {
@@ -1780,14 +3034,14 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     if (x->new_type == "f") {
       if (current_handler_type == handler_type::NONE)
-        register_types[x->name] = type::FLOAT;
+        register_types[variable_register_bindings[x->name]] = type::FLOAT;
       else
-        register_types[x->name] = type::DYNAMIC;
+        register_types[variable_register_bindings[x->name]] = type::DYNAMIC;
     } else {
       if (current_handler_type == handler_type::NONE)
-        register_types[x->name] = type::INT;
+        register_types[variable_register_bindings[x->name]] = type::INT;
       else
-        register_types[x->name] = type::DYNAMIC;
+        register_types[variable_register_bindings[x->name]] = type::DYNAMIC;
     }
     CHECK(process(root->outside, assembly));
   } else if (IS(mem_extract)) {
@@ -1809,7 +3063,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 
     std::string res = TRY(process(root->inside, assembly));
     CHECK(instructions::inject_into_memory_at_offset(
-        res, variable_register_bindings[x->thing], assembly));
+        variable_register_bindings[x->thing], res, assembly));
     CHECK(instructions::clear_stack(assembly));
     stack = {};
     CHECK(process(root->outside, assembly));
@@ -1821,6 +3075,7 @@ process(ast::node *root, std::vector<std::string> &assembly) {
 }
 
 std::expected<std::vector<std::string>, std::string> run(ast::node *root) {
+  program_root = root;
   std::vector<std::string> assembly;
 
   assembly.push_back("section .data");
