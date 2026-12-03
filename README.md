@@ -21,13 +21,14 @@ I heavily rely on C++ preprocessor features that are not present in MSVC. Please
 # Roadmap
 - [x] Lexer
 - [x] Parser
+- [x] YMM/ZMM support via & (Schedule)
 - [x] Static type checker
 - [x] Dynamic type checker
 - [x] Code generator
 - [x] General register support
 - [x] XMM register support
 - [x] Basic SIMD support
-- [x] Basic runtime
+- [x] Basic runtime 
 - [ ] Optimized register allocator
 - [ ] IR
 - [ ] Package manager
